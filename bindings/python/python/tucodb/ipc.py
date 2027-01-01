@@ -53,6 +53,7 @@ IPC_VERSION = 1
 _STREAM_HEADER_SIZE = 8
 _MESSAGE_HEADER_SIZE = 8
 _COL_DESC_SIZE = 40
+_STREAM_FLAG_MULTI_GRAPH = 0x0001
 _COL_FLAG_HAS_VALIDITY = 0x01
 _COL_FLAG_HAS_GRAPH = 0x02
 
@@ -203,7 +204,9 @@ def _decode_tensor_raw(dtype: int, dim: int, raw: memoryview) -> Tensor:
     return Tensor(arr)
 
 
-def _decode_mixed_at(buf: memoryview, pos: int) -> tuple[Any, int]:
+def _decode_mixed_at(
+    buf: memoryview, pos: int, qualify_edges: bool = False
+) -> tuple[Any, int]:
     if pos >= len(buf):
         raise DatabaseError("Truncated Mixed value in TIPC stream")
     tag = buf[pos]
@@ -242,7 +245,8 @@ def _decode_mixed_at(buf: memoryview, pos: int) -> tuple[Any, int]:
         (glen,) = _U32_STRUCT.unpack_from(buf, pos)
         pos += 4
         graph = bytes(buf[pos : pos + glen]).decode("utf-8")
-        return _format_scoped_edge(eid, graph), pos + glen
+        rendered = _format_scoped_edge(eid, graph) if qualify_edges else f"_e{eid}"
+        return rendered, pos + glen
     if tag == 10:
         pos += 8  # internal node id
         kind = buf[pos]
@@ -274,7 +278,7 @@ def _decode_mixed_at(buf: memoryview, pos: int) -> tuple[Any, int]:
         pos += 4
         items = []
         for _ in range(count):
-            val, pos = _decode_mixed_at(buf, pos)
+            val, pos = _decode_mixed_at(buf, pos, qualify_edges)
             items.append(val)
         return items, pos
     if tag == 13:
@@ -286,7 +290,7 @@ def _decode_mixed_at(buf: memoryview, pos: int) -> tuple[Any, int]:
             pos += 4
             key = bytes(buf[pos : pos + klen]).decode("utf-8")
             pos += klen
-            val, pos = _decode_mixed_at(buf, pos)
+            val, pos = _decode_mixed_at(buf, pos, qualify_edges)
             out[key] = val
         return out, pos
     if tag in (14, 16):
@@ -382,6 +386,7 @@ class ColumnView:
         "_offsets",
         "_graph_dict",
         "_graph_indices",
+        "_qualify_edges",
     )
 
     def __init__(
@@ -396,6 +401,7 @@ class ColumnView:
         buf1: memoryview,
         buf2: memoryview,
         graph_dict: tuple[str, ...] | None = None,
+        qualify_edges: bool = False,
     ) -> None:
         self.name = name
         self.encoding = encoding
@@ -413,6 +419,18 @@ class ColumnView:
         self._offsets: memoryview | None = None
         self._graph_dict = graph_dict
         self._graph_indices: memoryview | None = None
+        self._qualify_edges = qualify_edges
+
+    def graph_at(self, index: int) -> str | None:
+        """Returns the canonical graph name for row ``index`` on an ``Edge`` column, if present."""
+        i = self.length + index if index < 0 else index
+        if i < 0 or i >= self.length or not self.is_valid(i) or self._graph_dict is None:
+            return None
+        if len(self._graph_dict) == 1 or len(self._buf2) == 0:
+            return self._graph_dict[0]
+        if self._graph_indices is None:
+            self._graph_indices = _cast_view(self._buf2[: self.length * 2], "H")
+        return self._graph_dict[int(self._graph_indices[i])]
 
     def __len__(self) -> int:
         return self.length
@@ -504,14 +522,10 @@ class ColumnView:
             view = self.as_uint64()
             assert view is not None
             eid = int(view[i])
-            if self._graph_dict is not None:
-                if len(self._graph_dict) == 1 or len(self._buf2) == 0:
-                    graph = self._graph_dict[0]
-                else:
-                    if self._graph_indices is None:
-                        self._graph_indices = _cast_view(self._buf2[: self.length * 2], "H")
-                    graph = self._graph_dict[int(self._graph_indices[i])]
-                return _format_scoped_edge(eid, graph)
+            if self._qualify_edges and self._graph_dict is not None:
+                graph = self.graph_at(i)
+                if graph is not None:
+                    return _format_scoped_edge(eid, graph)
             return f"_e{eid}"
         if enc == ColumnEncoding.NODE:
             offsets = self._get_offsets(self._buf1)
@@ -528,7 +542,9 @@ class ColumnView:
             return _decode_tensor_raw(1, dim, raw)
         if enc == ColumnEncoding.MIXED:
             offsets = self._get_offsets(self._buf0)
-            val, _ = _decode_mixed_at(self._buf1[offsets[i] : offsets[i + 1]], 0)
+            val, _ = _decode_mixed_at(
+                self._buf1[offsets[i] : offsets[i + 1]], 0, self._qualify_edges
+            )
             return val
         raise DatabaseError(f"Unsupported column encoding {enc}")
 
@@ -773,12 +789,13 @@ class IpcFrame:
     message: str = ""
 
 
-def _validate_header(buf: memoryview) -> None:
+def _validate_header(buf: memoryview) -> int:
     if len(buf) < _STREAM_HEADER_SIZE or bytes(buf[0:4]) != b"TIPC":
         raise DatabaseError("Invalid TIPC magic header")
-    (version,) = struct.unpack_from("<H", buf, 4)
+    version, flags = struct.unpack_from("<HH", buf, 4)
     if version != IPC_VERSION:
         raise DatabaseError(f"Unsupported TIPC version {version}")
+    return int(flags)
 
 
 def _decode_schema_body(body: memoryview) -> tuple[str, ...]:
@@ -799,7 +816,9 @@ def _decode_schema_body(body: memoryview) -> tuple[str, ...]:
     return tuple(cols)
 
 
-def _decode_record_batch_body(columns: tuple[str, ...], body: memoryview) -> ColumnarBatch:
+def _decode_record_batch_body(
+    columns: tuple[str, ...], body: memoryview, qualify_edges: bool = False
+) -> ColumnarBatch:
     if len(body) < 8:
         raise DatabaseError("Truncated TIPC RecordBatch header")
     num_rows, num_cols = struct.unpack_from("<II", body, 0)
@@ -868,6 +887,7 @@ def _decode_record_batch_body(columns: tuple[str, ...], body: memoryview) -> Col
                 buf1=b1,
                 buf2=b2,
                 graph_dict=graph_dict,
+                qualify_edges=qualify_edges,
             )
         )
     return ColumnarBatch(columns, num_rows, tuple(views))
@@ -918,11 +938,16 @@ class IpcStreamDecoder:
     def __init__(self) -> None:
         self._buf = bytearray()
         self._header_parsed = False
+        self._stream_flags = 0
         self._columns: tuple[str, ...] = ()
 
     @property
     def columns(self) -> tuple[str, ...]:
         return self._columns
+
+    @property
+    def is_multi_graph(self) -> bool:
+        return (self._stream_flags & _STREAM_FLAG_MULTI_GRAPH) != 0
 
     def push(self, chunk: bytes | bytearray | memoryview) -> list[IpcFrame]:
         """Appends incoming bytes and returns all complete frames decoded so far."""
@@ -936,7 +961,7 @@ class IpcStreamDecoder:
         if not self._header_parsed:
             if len(mv) < _STREAM_HEADER_SIZE:
                 return frames
-            _validate_header(mv)
+            self._stream_flags = _validate_header(mv)
             self._header_parsed = True
             pos = _STREAM_HEADER_SIZE
 
@@ -957,7 +982,9 @@ class IpcStreamDecoder:
                     # Copy each streamed batch into immutable bytes so `self._buf` can be trimmed
                     # without holding a memoryview lock on the mutable bytearray.
                     owned = memoryview(bytes(body_view))
-                    batch = _decode_record_batch_body(self._columns, owned)
+                    batch = _decode_record_batch_body(
+                        self._columns, owned, self.is_multi_graph
+                    )
                     frames.append(IpcFrame(kind="batch", batch=batch))
                 elif msg_type == _MSG_END_OF_STREAM:
                     if len(body_view) < 16:
@@ -998,7 +1025,8 @@ def decode_ipc_stream(data: bytes | bytearray | memoryview) -> IpcResult:
     mv = memoryview(data)
     if len(mv) < _STREAM_HEADER_SIZE:
         raise DatabaseError("Truncated TIPC stream header")
-    _validate_header(mv)
+    stream_flags = _validate_header(mv)
+    qualify_edges = (stream_flags & _STREAM_FLAG_MULTI_GRAPH) != 0
 
     pos = _STREAM_HEADER_SIZE
     columns: tuple[str, ...] = ()
@@ -1022,7 +1050,7 @@ def decode_ipc_stream(data: bytes | bytearray | memoryview) -> IpcResult:
         if msg_type == _MSG_SCHEMA:
             columns = _decode_schema_body(body)
         elif msg_type == _MSG_RECORD_BATCH:
-            batches.append(_decode_record_batch_body(columns, body))
+            batches.append(_decode_record_batch_body(columns, body, qualify_edges))
         elif msg_type == _MSG_END_OF_STREAM:
             if len(body) < 16:
                 raise DatabaseError("Truncated TIPC EndOfStream message")

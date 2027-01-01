@@ -43,6 +43,14 @@ pub const MESSAGE_HEADER_SIZE: usize = 8;
 /// Size in bytes of each fixed-stride column descriptor inside a `RecordBatch`.
 pub const COLUMN_DESC_SIZE: usize = 40;
 
+/// Stream header flag indicating the query spanned 2+ graphs, so clients that render edges as
+/// text should qualify them as `_e<id>@<graph>` rather than `_e<id>`.
+///
+/// Single-graph server/workspace streams leave this bit `0` while still carrying canonical graph
+/// provenance via [`COL_FLAG_HAS_GRAPH`] / `QUALIFIED_EDGE` / `QUALIFIED_PATH` for programmatic
+/// consumers (such as multi-tab UI Graph Views and inspectors).
+pub const STREAM_FLAG_MULTI_GRAPH: u16 = 0x0001;
+
 /// Column flag indicating that a non-empty LSB-first validity bitmap is present (`null_count > 0`).
 pub const COL_FLAG_HAS_VALIDITY: u8 = 0x01;
 /// Column flag on `ColumnEncoding::Edge` indicating multi-graph provenance is present:
@@ -282,6 +290,7 @@ impl IpcBatchBuffer {
 pub struct IpcStreamWriter<W: Write> {
     writer: W,
     header_written: bool,
+    stream_flags: u16,
     body_buf: Vec<u8>,
 }
 
@@ -290,8 +299,25 @@ impl<W: Write> IpcStreamWriter<W> {
         Self {
             writer,
             header_written: false,
+            stream_flags: 0,
             body_buf: Vec::new(),
         }
+    }
+
+    /// Sets raw stream header flags (`bytes[6..8]`) before the header is written.
+    pub fn with_stream_flags(mut self, flags: u16) -> Self {
+        self.stream_flags = flags;
+        self
+    }
+
+    /// Sets or clears [`STREAM_FLAG_MULTI_GRAPH`] in the stream header.
+    pub fn with_multi_graph(mut self, multi_graph: bool) -> Self {
+        if multi_graph {
+            self.stream_flags |= STREAM_FLAG_MULTI_GRAPH;
+        } else {
+            self.stream_flags &= !STREAM_FLAG_MULTI_GRAPH;
+        }
+        self
     }
 
     /// Returns a mutable reference to the underlying writer.
@@ -317,7 +343,7 @@ impl<W: Write> IpcStreamWriter<W> {
         let mut hdr = [0u8; STREAM_HEADER_SIZE];
         hdr[0..4].copy_from_slice(&IPC_MAGIC);
         hdr[4..6].copy_from_slice(&IPC_VERSION.to_le_bytes());
-        hdr[6..8].copy_from_slice(&0u16.to_le_bytes());
+        hdr[6..8].copy_from_slice(&self.stream_flags.to_le_bytes());
         self.writer.write_all(&hdr)?;
         self.header_written = true;
         Ok(())
@@ -1236,6 +1262,7 @@ fn write_mixed_value(out: &mut Vec<u8>, val: &ResolvedValue) -> Result<()> {
 /// A decoded TIPC stream containing schema, columnar batches, and stream metadata.
 #[derive(Debug, Clone)]
 pub struct DecodedIpcStream {
+    pub stream_flags: u16,
     pub columns: Vec<String>,
     pub batches: Vec<DecodedBatch>,
     pub total_rows: u64,
@@ -1244,6 +1271,12 @@ pub struct DecodedIpcStream {
 }
 
 impl DecodedIpcStream {
+    /// Returns `true` if the stream header sets [`STREAM_FLAG_MULTI_GRAPH`].
+    #[inline]
+    pub fn is_multi_graph(&self) -> bool {
+        (self.stream_flags & STREAM_FLAG_MULTI_GRAPH) != 0
+    }
+
     /// Materializes all batches into row-major `Vec<Vec<ResolvedValue>>`.
     pub fn into_rows(self) -> Vec<Vec<ResolvedValue>> {
         let total: usize = self.batches.iter().map(|b| b.num_rows).sum();
@@ -1297,6 +1330,7 @@ pub fn decode_ipc_stream(bytes: &[u8]) -> Result<DecodedIpcStream> {
             "Unsupported TIPC version {version} (expected {IPC_VERSION})"
         )));
     }
+    let stream_flags = u16::from_le_bytes([bytes[6], bytes[7]]);
 
     let mut pos = STREAM_HEADER_SIZE;
     let mut columns = Vec::new();
@@ -1367,6 +1401,7 @@ pub fn decode_ipc_stream(bytes: &[u8]) -> Result<DecodedIpcStream> {
     }
 
     Ok(DecodedIpcStream {
+        stream_flags,
         columns,
         batches,
         total_rows,
@@ -2666,12 +2701,14 @@ mod tests {
         ];
 
         let mut buf = Vec::new();
-        let mut writer = IpcStreamWriter::new(&mut buf);
+        let mut writer = IpcStreamWriter::new(&mut buf).with_multi_graph(true);
         writer.write_schema(&cols).unwrap();
         writer.write_batch(cols.len(), &rows).unwrap();
         writer.write_eos(rows.len() as u64, 1.5).unwrap();
 
         let decoded = decode_ipc_stream(&buf).unwrap();
+        assert!(decoded.is_multi_graph());
+        assert_eq!(decoded.stream_flags, STREAM_FLAG_MULTI_GRAPH);
         assert_eq!(decoded.columns, cols);
         assert_eq!(decoded.batches.len(), 1);
         assert_eq!(

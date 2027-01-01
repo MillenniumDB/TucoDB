@@ -74,7 +74,9 @@ pub enum ResolvedValue {
 pub struct ValueResolver<'a> {
     catalog: &'a GraphCatalog,
     graphs: Option<&'a [GraphContextEntry]>,
+    default_graph_name: Option<Arc<str>>,
     multi_graph: bool,
+    always_tag_graph: bool,
     nodes: HashMap<u64, Arc<ResolvedNode>>,
     labels: HashMap<u32, Arc<str>>,
     keys: HashMap<u32, Arc<str>>,
@@ -87,7 +89,27 @@ impl<'a> ValueResolver<'a> {
         Self {
             catalog,
             graphs: None,
+            default_graph_name: None,
             multi_graph: false,
+            always_tag_graph: false,
+            nodes: HashMap::new(),
+            labels: HashMap::new(),
+            keys: HashMap::new(),
+            scoped_nodes: HashMap::new(),
+            scoped_labels: HashMap::new(),
+        }
+    }
+
+    /// Creates a single-graph resolver that always attaches `graph_name` provenance to resolved
+    /// edges (`ResolvedValue::ScopedEdge`) and paths (`ResolvedPath.graph = Some(...)`).
+    /// Used by server TIPC streams so multi-tab UI clients always know which graph owns an edge.
+    pub fn with_graph_name(catalog: &'a GraphCatalog, graph_name: Arc<str>) -> Self {
+        Self {
+            catalog,
+            graphs: None,
+            default_graph_name: Some(graph_name),
+            multi_graph: false,
+            always_tag_graph: true,
             nodes: HashMap::new(),
             labels: HashMap::new(),
             keys: HashMap::new(),
@@ -102,7 +124,29 @@ impl<'a> ValueResolver<'a> {
         Self {
             catalog,
             graphs: Some(graphs),
+            default_graph_name: graphs.first().map(|e| Arc::clone(&e.name)),
             multi_graph: graphs.len() > 1,
+            always_tag_graph: false,
+            nodes: HashMap::new(),
+            labels: HashMap::new(),
+            keys: HashMap::new(),
+            scoped_nodes: HashMap::new(),
+            scoped_labels: HashMap::new(),
+        }
+    }
+
+    /// Like [`Self::with_graphs`], but always attaches canonical graph provenance to edges and
+    /// paths even when only 1 graph participated (used for workspace/server TIPC streams).
+    pub fn with_graphs_always_provenance(
+        catalog: &'a GraphCatalog,
+        graphs: &'a [GraphContextEntry],
+    ) -> Self {
+        Self {
+            catalog,
+            graphs: Some(graphs),
+            default_graph_name: graphs.first().map(|e| Arc::clone(&e.name)),
+            multi_graph: graphs.len() > 1,
+            always_tag_graph: true,
             nodes: HashMap::new(),
             labels: HashMap::new(),
             keys: HashMap::new(),
@@ -126,9 +170,20 @@ impl<'a> ValueResolver<'a> {
                 id: 0,
                 name: (*name).clone(),
             })),
-            Value::Edge(eid) => ResolvedValue::Edge(eid.id),
+            Value::Edge(eid) => {
+                if self.always_tag_graph
+                    && let Some(ref g) = self.default_graph_name
+                {
+                    ResolvedValue::ScopedEdge {
+                        id: eid.id,
+                        graph: Arc::clone(g),
+                    }
+                } else {
+                    ResolvedValue::Edge(eid.id)
+                }
+            }
             Value::ScopedEdge(slot, eid) => {
-                if self.multi_graph {
+                if self.multi_graph || self.always_tag_graph {
                     let entry = self.slot_entry(slot)?;
                     ResolvedValue::ScopedEdge {
                         id: eid.id,
@@ -168,14 +223,19 @@ impl<'a> ValueResolver<'a> {
                         inverse: step.inverse,
                     });
                 }
+                let graph = if self.always_tag_graph {
+                    self.default_graph_name.clone()
+                } else {
+                    None
+                };
                 ResolvedValue::Path(Box::new(ResolvedPath {
                     nodes,
                     steps,
-                    graph: None,
+                    graph,
                 }))
             }
             Value::ScopedPath(slot, p) => {
-                let graph_name = if self.multi_graph {
+                let graph_name = if self.multi_graph || self.always_tag_graph {
                     Some(Arc::clone(&self.slot_entry(slot)?.name))
                 } else {
                     None

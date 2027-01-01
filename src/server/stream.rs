@@ -394,6 +394,7 @@ pub fn spawn_csv_query_stream(
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_ipc_query_stream(
     db: Arc<Database>,
+    graph_name: String,
     mql: String,
     params: Params,
     batch_size: usize,
@@ -488,7 +489,7 @@ pub fn spawn_ipc_query_stream(
             return;
         }
 
-        let mut resolver = ValueResolver::new(db.catalog());
+        let mut resolver = ValueResolver::with_graph_name(db.catalog(), Arc::from(graph_name));
         let mut batch = IpcBatchBuffer::new(num_cols, batch_size);
         let mut total_rows: u64 = 0;
 

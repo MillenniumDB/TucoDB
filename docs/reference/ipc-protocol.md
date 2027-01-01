@@ -26,7 +26,7 @@ All multi-byte integers and IEEE 754 floats are **little-endian**.
 | :--- | :--- | :--- | :--- |
 | `0` | 4 | `[u8; 4]` | ASCII magic `"TIPC"` (`0x54 0x49 0x50 0x43`) |
 | `4` | 2 | `u16` | Protocol version (`1`) |
-| `6` | 2 | `u16` | Flags (`0`) |
+| `6` | 2 | `u16` | Stream flags bitmask (`0x0001 = STREAM_FLAG_MULTI_GRAPH`, set when 2+ graphs participated in the query so string/text renderers qualify edges as `_e0@graph`; `0` for single-graph queries) |
 
 ### 2. Message Framing
 
@@ -70,7 +70,7 @@ Typical stream sequence:
 | Rel. Offset | Size | Type | Description |
 | :--- | :--- | :--- | :--- |
 | `0` | 1 | `u8` | `encoding` (`ColumnEncoding`, `0..=13`) |
-| `1` | 1 | `u8` | `flags` (`0x01 = HAS_VALIDITY`; if `0`, column has no nulls and `validity_len == 0`) |
+| `1` | 1 | `u8` | `flags` (`0x01 = COL_FLAG_HAS_VALIDITY`: validity bitmap present; `0x02 = COL_FLAG_HAS_GRAPH`: `Edge` column carries graph provenance in `buf1`/`buf2`) |
 | `2` | 2 | `u16` | `extra` (for `FixedTensorF32` / `FixedTensorF64`: `dim - 1`; otherwise `0`) |
 | `4` | 4 | `u32` | `null_count` |
 | `8` | 8 | `(u32, u32)` | `validity`: `(offset, len)` — LSB-first bitmask (`ceil(num_rows / 8)` bytes; bit `1` = valid, `0` = null) |
@@ -95,7 +95,7 @@ The encoder inspects each column within a `RecordBatch` and picks the tightest p
 | `6` | `Utf8` | `offsets: u32[n+1]` | UTF-8 bytes | — | Arrow-style string offsets |
 | `7` | `Label` | `offsets: u32[n+1]` | UTF-8 bytes | — | Resolved label dictionary name |
 | `8` | `Key` | `offsets: u32[n+1]` | UTF-8 bytes | — | Resolved property key name |
-| `9` | `Edge` | `edge_ids: u64[n]` LE | *(optional)* graph dict when `COL_FLAG_HAS_GRAPH` (`0x02`) is set | *(optional)* `u16[n]` LE graph indices when `dict_count > 1` | Single-graph streams omit `buf1`/`buf2` (`flags & 0x02 == 0`); multi-graph streams carry canonical graph names in `buf1` (`count: u16` + `count` × `(len: u32, UTF-8)`) |
+| `9` | `Edge` | `edge_ids: u64[n]` LE | *(optional)* graph dict when `COL_FLAG_HAS_GRAPH` (`0x02`) is set | *(optional)* `u16[n]` LE graph indices when `dict_count > 1` | Standalone embedded `Database::query_ipc` omits `buf1`/`buf2` (`flags & 0x02 == 0`). `tucodb serve` and `GraphWorkspace` always set `COL_FLAG_HAS_GRAPH` with canonical graph names in `buf1` (`count: u16` + `count` × `(len: u32, UTF-8)`) so programmatic consumers always know edge ownership; `STREAM_FLAG_MULTI_GRAPH` controls `_e0` vs `_e0@graph` text formatting |
 | `10` | `Node` | `node_ids: u64[n]` LE | `offsets: u32[n+1]` | Per-valid-row `[name_kind: u8, payload...]` | `name_kind`: `0=UTF-8`, `1=u64 LE (8B)`, `2=raw hex bytes`, `3=16B UUID` |
 | `11` | `FixedTensorF32` | Flat `f32[n * dim]` LE | — | — | `dim = extra + 1`; zero-copy `(n, dim)` matrix! |
 | `12` | `FixedTensorF64` | Flat `f64[n * dim]` LE | — | — | `dim = extra + 1`; zero-copy `(n, dim)` matrix! |
@@ -118,8 +118,8 @@ The encoder inspects each column within a `RecordBatch` and picks the tightest p
 | `12` | `List` | `count: u32`, followed by `count` nested `Mixed` values |
 | `13` | `Dict` | `count: u32`, followed by `count` entries of `(key_len: u32, key UTF-8, Mixed value)` |
 | `14` | `Path` | `n_nodes: u32`, `n_nodes` entries of `(id: u64, name_kind: u8, len: u32, payload)`, `n_steps: u32`, `n_steps` entries of `(edge_id: u64, inverse: u8, label_len: u32, label UTF-8)` |
-| `15` | `QualifiedEdge` | `edge_id: u64` LE, `graph_len: u32` LE, UTF-8 canonical graph name *(multi-graph `Mixed` columns only)* |
-| `16` | `QualifiedPath` | `graph_len: u32` LE, UTF-8 canonical graph name, followed by the exact `Path` (`14`) payload *(multi-graph queries only)* |
+| `15` | `QualifiedEdge` | `edge_id: u64` LE, `graph_len: u32` LE, UTF-8 canonical graph name *(used in `Mixed` columns when graph provenance is attached)* |
+| `16` | `QualifiedPath` | `graph_len: u32` LE, UTF-8 canonical graph name, followed by the exact `Path` (`14`) payload *(used when graph provenance is attached)* |
 
 ---
 

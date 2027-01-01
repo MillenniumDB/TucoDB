@@ -331,6 +331,17 @@ impl GraphWorkspace {
         params: &Params,
         cancel: Arc<AtomicBool>,
     ) -> Result<ResolvedQueryResult> {
+        self.query_resolved_internal(mql, params, cancel, false)
+            .map(|(res, _)| res)
+    }
+
+    fn query_resolved_internal(
+        &self,
+        mql: &str,
+        params: &Params,
+        cancel: Arc<AtomicBool>,
+        always_tag_graph: bool,
+    ) -> Result<(ResolvedQueryResult, bool)> {
         let default_name = self.default_graph().map(|(n, _)| n.to_string());
         let scanned = scan_query_graphs(mql, params, default_name.as_deref())
             .map_err(DatabaseError::ParseError)?;
@@ -384,7 +395,12 @@ impl GraphWorkspace {
         ctx.interruption_requested = cancel;
 
         plan.begin(&mut ctx)?;
-        let mut resolver = ValueResolver::with_graphs(&base_catalog, locks.entries());
+        let is_multi_graph = locks.entries().len() > 1;
+        let mut resolver = if always_tag_graph {
+            ValueResolver::with_graphs_always_provenance(&base_catalog, locks.entries())
+        } else {
+            ValueResolver::with_graphs(&base_catalog, locks.entries())
+        };
         let mut rows = Vec::new();
         while plan.next(&mut ctx)? {
             let mut row = Vec::with_capacity(proj_vars.len());
@@ -394,15 +410,22 @@ impl GraphWorkspace {
             rows.push(row);
         }
 
-        Ok(ResolvedQueryResult {
-            columns: Arc::from(headers),
-            rows,
-        })
+        Ok((
+            ResolvedQueryResult {
+                columns: Arc::from(headers),
+                rows,
+            },
+            is_multi_graph,
+        ))
     }
 
     /// Executes a parameterized single- or multi-graph read query and encodes the result directly
-    /// as a TIPC binary stream (preserving TIPC v1 bytes on single-graph queries and emitting
-    /// `COL_FLAG_HAS_GRAPH` / `QUALIFIED_EDGE` / `QUALIFIED_PATH` on multi-graph queries).
+    /// as a TIPC binary stream.
+    ///
+    /// Always includes canonical graph provenance (`COL_FLAG_HAS_GRAPH` / `QUALIFIED_EDGE` /
+    /// `QUALIFIED_PATH`) for every edge and path so multi-tab UI clients know which graph owns
+    /// each entity, while setting `STREAM_FLAG_MULTI_GRAPH` in the stream header only when 2+
+    /// graphs participated so single-graph text formatting stays `_e0`.
     pub fn query_ipc_with_params_and_cancel(
         &self,
         mql: &str,
@@ -411,13 +434,13 @@ impl GraphWorkspace {
         cancel: Arc<AtomicBool>,
     ) -> Result<Vec<u8>> {
         let started = Instant::now();
-        let res = self.query_with_params_and_cancel(mql, params, cancel)?;
+        let (res, is_multi_graph) = self.query_resolved_internal(mql, params, cancel, true)?;
         let batch_size = batch_size.clamp(1, 65_536);
         let cols: Vec<String> = res.columns().to_vec();
         let total_rows = res.len() as u64;
 
         let mut buf = Vec::new();
-        let mut writer = IpcStreamWriter::new(&mut buf);
+        let mut writer = IpcStreamWriter::new(&mut buf).with_multi_graph(is_multi_graph);
         writer.write_schema(&cols)?;
 
         let mut batch = IpcBatchBuffer::new(cols.len(), batch_size);

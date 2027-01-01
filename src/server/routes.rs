@@ -1554,7 +1554,7 @@ async fn handle_query(
     if resp_fmt == QueryResponseFormat::Ipc {
         let bytes = run_blocking_with_timeout(&state, timeout, move |cancel, timed_out| {
             let db = manager.get(&name)?;
-            db.query_ipc_with_cancel(&mql, &params, batch_size, cancel)
+            db.query_ipc_with_graph_name_and_cancel(&mql, &params, batch_size, Some(&name), cancel)
                 .map_err(|e| ApiError::from_db(e, timed_out.load(Ordering::Relaxed)))
         })
         .await?;
@@ -1736,8 +1736,9 @@ async fn handle_query_stream(
     // Resolve the database handle up front so 404/validation errors return proper HTTP status codes
     // before streaming headers are committed.
     let manager = Arc::clone(&state.db_manager);
+    let lookup_name = name.clone();
     let db = run_blocking_with_timeout(&state, state.config.default_timeout, move |_, _| {
-        manager.get(&name)
+        manager.get(&lookup_name)
     })
     .await?;
 
@@ -1747,6 +1748,7 @@ async fn handle_query_stream(
         QueryResponseFormat::Ipc => (
             spawn_ipc_query_stream(
                 db,
+                name,
                 req.mql,
                 params,
                 req.batch_size,

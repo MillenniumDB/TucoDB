@@ -14,6 +14,7 @@ const IPC_VERSION = 1;
 const STREAM_HEADER_SIZE = 8;
 const MESSAGE_HEADER_SIZE = 8;
 const COL_DESC_SIZE = 40;
+const STREAM_FLAG_MULTI_GRAPH = 0x0001;
 const COL_FLAG_HAS_VALIDITY = 0x01;
 const COL_FLAG_HAS_GRAPH = 0x02;
 
@@ -182,7 +183,7 @@ function createIpcModule(TensorCtor) {
     return new TensorCtor(typedArray);
   }
 
-  function decodeMixedAt(bytes, state) {
+  function decodeMixedAt(bytes, state, qualifyEdges = false) {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (state.pos >= bytes.length) throw new Error("[ERR_TUCODB_IPC] Truncated Mixed value");
     const tag = bytes[state.pos++];
@@ -235,7 +236,7 @@ function createIpcModule(TensorCtor) {
         state.pos += 4;
         const graph = utf8Decoder.decode(bytes.subarray(state.pos, state.pos + glen));
         state.pos += glen;
-        return formatScopedEdge(id, graph);
+        return qualifyEdges ? formatScopedEdge(id, graph) : `_e${id.toString()}`;
       }
       case 10: {
         state.pos += 8;
@@ -275,7 +276,7 @@ function createIpcModule(TensorCtor) {
         const count = dv.getUint32(state.pos, true);
         state.pos += 4;
         const out = new Array(count);
-        for (let i = 0; i < count; i++) out[i] = decodeMixedAt(bytes, state);
+        for (let i = 0; i < count; i++) out[i] = decodeMixedAt(bytes, state, qualifyEdges);
         return out;
       }
       case 13: {
@@ -287,7 +288,7 @@ function createIpcModule(TensorCtor) {
           state.pos += 4;
           const key = utf8Decoder.decode(bytes.subarray(state.pos, state.pos + klen));
           state.pos += klen;
-          out[key] = decodeMixedAt(bytes, state);
+          out[key] = decodeMixedAt(bytes, state, qualifyEdges);
         }
         return out;
       }
@@ -331,7 +332,19 @@ function createIpcModule(TensorCtor) {
   }
 
   class ColumnView {
-    constructor(name, encoding, length, nullCount, dim, validity, buf0, buf1, buf2, graphDict = null) {
+    constructor(
+      name,
+      encoding,
+      length,
+      nullCount,
+      dim,
+      validity,
+      buf0,
+      buf1,
+      buf2,
+      graphDict = null,
+      qualifyEdges = false,
+    ) {
       this.name = name;
       this.encoding = encoding;
       this.length = length;
@@ -343,11 +356,25 @@ function createIpcModule(TensorCtor) {
       this._buf2 = buf2;
       this._graphDict = graphDict;
       this._graphIndices = undefined;
+      this._qualifyEdges = qualifyEdges;
       this._i64 = undefined;
       this._u64 = undefined;
       this._f64 = undefined;
       this._f32 = undefined;
       this._offsets = undefined;
+    }
+
+    graphAt(index) {
+      const i = index < 0 ? this.length + index : index;
+      if (i < 0 || i >= this.length || !this.isValid(i) || this._graphDict === null) return null;
+      if (this._graphDict.length === 1 || this._buf2.byteLength === 0) {
+        return this._graphDict[0];
+      }
+      if (!this._graphIndices) {
+        const b = alignedSlice(this._buf2, 2);
+        this._graphIndices = new Uint16Array(b.buffer, b.byteOffset, this.length);
+      }
+      return this._graphDict[this._graphIndices[i]];
     }
 
     isValid(index) {
@@ -450,18 +477,9 @@ function createIpcModule(TensorCtor) {
         }
         case ColumnEncoding.Edge: {
           const id = this.asUint64()[i];
-          if (this._graphDict !== null) {
-            let graph;
-            if (this._graphDict.length === 1 || this._buf2.byteLength === 0) {
-              graph = this._graphDict[0];
-            } else {
-              if (!this._graphIndices) {
-                const b = alignedSlice(this._buf2, 2);
-                this._graphIndices = new Uint16Array(b.buffer, b.byteOffset, this.length);
-              }
-              graph = this._graphDict[this._graphIndices[i]];
-            }
-            return formatScopedEdge(id, graph);
+          if (this._qualifyEdges && this._graphDict !== null) {
+            const graph = this.graphAt(i);
+            if (graph !== null) return formatScopedEdge(id, graph);
           }
           return `_e${id.toString()}`;
         }
@@ -482,7 +500,7 @@ function createIpcModule(TensorCtor) {
         case ColumnEncoding.Mixed: {
           const offsets = this._getOffsets(this._buf0);
           const slice = this._buf1.subarray(offsets[i], offsets[i + 1]);
-          return decodeMixedAt(slice, { pos: 0 });
+          return decodeMixedAt(slice, { pos: 0 }, this._qualifyEdges);
         }
       }
     }
@@ -618,6 +636,7 @@ function createIpcModule(TensorCtor) {
     if (version !== IPC_VERSION) {
       throw new Error(`[ERR_TUCODB_IPC] Unsupported TIPC version ${version}`);
     }
+    return dv.getUint16(6, true);
   }
 
   function decodeSchemaBody(body) {
@@ -635,7 +654,7 @@ function createIpcModule(TensorCtor) {
     return cols;
   }
 
-  function decodeRecordBatchBody(columns, body) {
+  function decodeRecordBatchBody(columns, body, qualifyEdges = false) {
     if (body.length < 8) throw new Error("[ERR_TUCODB_IPC] Truncated TIPC RecordBatch header");
     const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
     const numRows = dv.getUint32(0, true);
@@ -697,6 +716,7 @@ function createIpcModule(TensorCtor) {
         b1,
         b2,
         graphDict,
+        qualifyEdges,
       );
     }
     return new ColumnarBatch(columns, numRows, views);
@@ -745,11 +765,16 @@ function createIpcModule(TensorCtor) {
     constructor() {
       this._buf = new Uint8Array(0);
       this._headerParsed = false;
+      this._streamFlags = 0;
       this._columns = [];
     }
 
     get columns() {
       return this._columns;
+    }
+
+    get isMultiGraph() {
+      return (this._streamFlags & STREAM_FLAG_MULTI_GRAPH) !== 0;
     }
 
     push(chunk) {
@@ -770,7 +795,7 @@ function createIpcModule(TensorCtor) {
           this._buf = data.slice();
           return frames;
         }
-        validateHeader(data, 0);
+        this._streamFlags = validateHeader(data, 0);
         this._headerParsed = true;
         pos = STREAM_HEADER_SIZE;
       }
@@ -792,7 +817,11 @@ function createIpcModule(TensorCtor) {
           case MSG_RECORD_BATCH:
             frames.push({
               type: "batch",
-              batch: decodeRecordBatchBody(this._columns, new Uint8Array(bodySlice)),
+              batch: decodeRecordBatchBody(
+                this._columns,
+                new Uint8Array(bodySlice),
+                this.isMultiGraph,
+              ),
             });
             break;
           case MSG_END_OF_STREAM: {
@@ -846,7 +875,8 @@ function createIpcModule(TensorCtor) {
       throw new Error("[ERR_TUCODB_IPC] Truncated TIPC stream header");
     }
     const aligned = bytes.byteOffset % 8 === 0 ? bytes : new Uint8Array(bytes);
-    validateHeader(aligned, 0);
+    const streamFlags = validateHeader(aligned, 0);
+    const qualifyEdges = (streamFlags & STREAM_FLAG_MULTI_GRAPH) !== 0;
 
     let pos = STREAM_HEADER_SIZE;
     let columns = [];
@@ -876,7 +906,7 @@ function createIpcModule(TensorCtor) {
           columns = decodeSchemaBody(body);
           break;
         case MSG_RECORD_BATCH:
-          batches.push(decodeRecordBatchBody(columns, body));
+          batches.push(decodeRecordBatchBody(columns, body, qualifyEdges));
           break;
         case MSG_END_OF_STREAM: {
           const eosDv = new DataView(body.buffer, body.byteOffset, body.byteLength);

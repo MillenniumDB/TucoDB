@@ -91,8 +91,9 @@ pub use db::{
 pub use error::{DatabaseError, Result};
 pub use query::explain::ExplainReport;
 pub use query::ipc::{
-    self, ColumnEncoding, DEFAULT_IPC_BATCH_SIZE, DecodedBatch, DecodedIpcStream, IPC_MAGIC,
-    IPC_MIME_TYPE, IPC_VERSION, IpcBatchBuffer, IpcMessageType, IpcStreamWriter, decode_ipc_stream,
+    self, COL_FLAG_HAS_GRAPH, COL_FLAG_HAS_VALIDITY, ColumnEncoding, DEFAULT_IPC_BATCH_SIZE,
+    DecodedBatch, DecodedIpcStream, IPC_MAGIC, IPC_MIME_TYPE, IPC_VERSION, IpcBatchBuffer,
+    IpcMessageType, IpcStreamWriter, STREAM_FLAG_MULTI_GRAPH, decode_ipc_stream,
     encode_ipc_batch_buffer, encode_ipc_stream, encode_record_batch_body,
     encode_record_batch_body_columns, encode_schema_body,
 };

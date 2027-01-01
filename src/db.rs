@@ -1399,6 +1399,30 @@ impl Database {
         Ok(buf)
     }
 
+    /// Like [`Self::query_ipc_with_cancel`], optionally tagging every resolved edge and path with
+    /// `graph_name` provenance (`COL_FLAG_HAS_GRAPH` / `QUALIFIED_EDGE` / `QUALIFIED_PATH`) while
+    /// leaving `STREAM_FLAG_MULTI_GRAPH` unset. Used by `tucodb serve` so multi-tab UI clients
+    /// always know which database owns an edge without changing single-graph `_e0` formatting.
+    pub fn query_ipc_with_graph_name_and_cancel(
+        &self,
+        mql: &str,
+        params: &Params,
+        batch_size: usize,
+        graph_name: Option<&str>,
+        cancel_token: Arc<AtomicBool>,
+    ) -> Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        self.query_ipc_to_writer_with_graph_name(
+            mql,
+            params,
+            batch_size,
+            graph_name,
+            cancel_token,
+            &mut buf,
+        )?;
+        Ok(buf)
+    }
+
     /// Streams a read query directly into `writer` as framed TIPC columnar `RecordBatch`es.
     ///
     /// Returns the total number of rows written.
@@ -1407,6 +1431,25 @@ impl Database {
         mql: &str,
         params: &Params,
         batch_size: usize,
+        cancel_token: Arc<AtomicBool>,
+        writer: &mut W,
+    ) -> Result<u64> {
+        self.query_ipc_to_writer_with_graph_name(
+            mql,
+            params,
+            batch_size,
+            None,
+            cancel_token,
+            writer,
+        )
+    }
+
+    fn query_ipc_to_writer_with_graph_name<W: io::Write>(
+        &self,
+        mql: &str,
+        params: &Params,
+        batch_size: usize,
+        graph_name: Option<&str>,
         cancel_token: Arc<AtomicBool>,
         writer: &mut W,
     ) -> Result<u64> {
@@ -1422,7 +1465,10 @@ impl Database {
         let mut ipc = IpcStreamWriter::new(writer);
         ipc.write_schema(&cols)?;
 
-        let mut resolver = ValueResolver::new(&self.catalog);
+        let mut resolver = match graph_name {
+            Some(name) => ValueResolver::with_graph_name(&self.catalog, Arc::from(name)),
+            None => ValueResolver::new(&self.catalog),
+        };
         let mut batch = crate::query::ipc::IpcBatchBuffer::new(num_cols, batch_size);
         let mut total_rows: u64 = 0;
 

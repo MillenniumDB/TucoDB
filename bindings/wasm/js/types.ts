@@ -432,19 +432,21 @@ export class GraphEdge {
   declare private readonly _kind: "edge";
   /** Identifies the edge inside its database. */
   readonly id: number;
-  /** Canonical graph name in multi-graph queries (`undefined` for single-graph queries). */
+  /** Canonical graph name when served from a named graph or workspace (`undefined` for anonymous local DBs). */
   readonly graph?: string;
+  private readonly _qualifyDisplay: boolean;
 
-  constructor(id: number, graph?: string) {
+  constructor(id: number, graph?: string, qualifyDisplay?: boolean) {
     this.id = id;
     if (graph !== undefined) {
       this.graph = graph;
     }
+    this._qualifyDisplay = qualifyDisplay ?? graph !== undefined;
   }
 
-  /** The identifier of the edge in MQL, such as `_e12` or `_e12@finance`. */
+  /** The identifier of the edge in MQL: `_e12` in single-graph queries, `_e12@finance` in multi-graph queries. */
   toString(): string {
-    if (this.graph === undefined) return `_e${this.id}`;
+    if (!this._qualifyDisplay || this.graph === undefined) return `_e${this.id}`;
     if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(this.graph)) {
       return `_e${this.id}@${this.graph}`;
     }

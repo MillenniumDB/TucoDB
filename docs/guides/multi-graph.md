@@ -636,8 +636,8 @@ Just like `@graph` in query syntax, edge graph provenance appears in outputs **o
 
 | Query kind | CLI / CSV / Compact JSON / `STR(?e)` | `STR(?path, true)` | Typed HTTP JSON | TIPC Wire Format |
 | :--- | :--- | :--- | :--- | :--- |
-| **Single-graph query** *(graph is obvious from the query)* | `_e0` | `(Ada)-[_e0 :Paid]->(Alan)` | `{"$t": "edge", "id": 0}` | Byte-identical TIPC v1 (`COL_FLAG_HAS_GRAPH = 0`) |
-| **Multi-graph query** *(2+ graphs in the query, incl. cross-graph `UNION`)* | `_e0@finance` *(or `_e0@"org/team/finance"`)* | `(Ada)-[_e0@finance :Paid]->(Alan)` | `{"$t": "edge", "id": 0, "graph": "finance"}` | TIPC with graph provenance (see [§10.2](#102-tipc-wire-format-extensions)) |
+| **Single-graph query** *(graph is obvious from the query)* | `_e0` | `(Ada)-[_e0 :Paid]->(Alan)` | `{"$t": "edge", "id": 0}` | Standalone `Database::query_ipc`: byte-identical TIPC v1 (`flags = 0`, `COL_FLAG_HAS_GRAPH = 0`); `tucodb serve` / `GraphWorkspace`: attaches graph provenance with `STREAM_FLAG_MULTI_GRAPH = 0` |
+| **Multi-graph query** *(2+ graphs in the query, incl. cross-graph `UNION`)* | `_e0@finance` *(or `_e0@"org/team/finance"`)* | `(Ada)-[_e0@finance :Paid]->(Alan)` | `{"$t": "edge", "id": 0, "graph": "finance"}` | TIPC with graph provenance and `STREAM_FLAG_MULTI_GRAPH = 0x0001` (see [§10.2](#102-tipc-wire-format-extensions)) |
 
 Formatting rules for multi-graph outputs:
 - **Canonical graph name, not alias:** Outputs always use the **resolved canonical graph name** (`"org/team/finance"`), not a temporary query alias (`fin`) or `$param` name, so clients, Graph View, and follow-up `DESCRIBE` requests can address the real `.db` file directly.
@@ -647,20 +647,23 @@ Formatting rules for multi-graph outputs:
 
 ### 10.2 TIPC Wire Format Extensions
 
-TIPC ([ipc-protocol.md](../reference/ipc-protocol.md)) preserves zero-copy `u64` edge arrays and stays byte-identical for single-graph streams:
+TIPC ([ipc-protocol.md](../reference/ipc-protocol.md)) preserves zero-copy `u64` edge arrays and cleanly separates **graph provenance** (which graph owns an edge or path) from **display scope** (whether text/string clients should qualify `_e0` as `_e0@graph`):
 
-- **Single-graph streams:** No change—`ColumnEncoding::Edge` (`tag = 9`), `val_tag::EDGE` (`9`), and `val_tag::PATH` (`14`) emit the exact TIPC v1 bytes.
-- **Multi-graph `ColumnEncoding::Edge` (`tag = 9`):**
-  - Uses a new column descriptor flag `COL_FLAG_HAS_GRAPH = 0x02` and the previously unused `buf1` / `buf2` slots in the 40-byte descriptor:
+- **Standalone embedded `Database::query_ipc`:** Byte-identical TIPC v1 (`stream_flags = 0`, `COL_FLAG_HAS_GRAPH = 0`, `val_tag::EDGE` `9`, `val_tag::PATH` `14`).
+- **Server (`tucodb serve`) and `GraphWorkspace::query_ipc`:** Always attach canonical graph provenance on edges and paths—even for single-graph queries such as `USE hr` sent to a `social`-default endpoint—so programmatic consumers (Web UI Graph View, click-to-inspect, WASM `GraphEdge.graph`, `ColumnView.graph_at(i)` / `graphAt(i)`) always know which graph owns every edge without parsing the MQL query.
+- **Stream header flag (`STREAM_FLAG_MULTI_GRAPH = 0x0001` in header `bytes[6..8]`):**
+  - `0` for single-graph queries: string-based decoders (Python, Node, `@tucodb/client`) still return `"_e0"` (and `GraphEdge.toString()` returns `"_e0"` while `edge.graph` is still populated).
+  - `0x0001` when 2+ graphs participated in the query: decoders qualify string output as `"_e0@finance"` (or `"_e0@\"org/team/finance\""`), even for batches whose rows happen to come from only one of the participating graphs.
+- **`ColumnEncoding::Edge` (`tag = 9`) with `COL_FLAG_HAS_GRAPH = 0x02`:**
+  - Uses the previously unused `buf1` / `buf2` slots in the 40-byte column descriptor:
     - `buf0`: `edge_ids: u64[n]` LE *(unchanged—still zero-copy `BigUint64Array` / `memoryview('Q')`!)*
     - `buf1`: compact graph-name dictionary (`count: u16`, followed by `count` entries of `len: u32 + UTF-8 bytes`)
-    - `buf2`: `graph_idx: u16[n]` LE when `count > 1`; **empty (`(0, 0)`) when `count == 1`** (all valid rows in the batch belong to dictionary entry `0`, avoiding per-row overhead when a column comes from one graph).
-- **Multi-graph `Mixed` columns (heterogeneous columns, `List`, `Dict`, `COALESCE`, `Path`):**
+    - `buf2`: `graph_idx: u16[n]` LE when `count > 1`; **empty (`(0, 0)`) when `count == 1`** (all valid rows in the batch belong to dictionary entry `0`, adding only ~20 bytes per batch with zero per-row overhead).
+- **`Mixed` columns (heterogeneous columns, `List`, `Dict`, `COALESCE`, `Path`):**
   - `val_tag::QUALIFIED_EDGE` (`15`): `edge_id: u64` LE, `graph_len: u32` LE, UTF-8 graph name.
   - `val_tag::QUALIFIED_PATH` (`16`): `graph_len: u32` LE, UTF-8 graph name (stored once per path since every path traverses a single graph), followed by the existing `Path` payload.
 - **Multi-graph `ColumnEncoding::Node` (`tag = 10`):**
   - Wire layout is **unchanged** (`buf1`/`buf2` already carry the portable `NodeName`). Because internal `NodeID`s are `.db`-local, `buf0` (`node_ids: u64[n]`) is unspecified (`0`) for multi-graph queries; clients identify nodes by `NodeName`.
-- **Stream version / compatibility:** Single-graph streams keep TIPC v1 header (`version = 1, flags = 0`). Multi-graph streams that use `COL_FLAG_HAS_GRAPH` or tags `15`/`16` signal capability via the stream header (or TIPC v2) so legacy decoders fail cleanly with a version error rather than misreading bytes.
 
 ### 10.3 Binding & Codec Touchpoints
 

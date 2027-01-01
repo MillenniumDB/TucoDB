@@ -2059,7 +2059,66 @@ async fn test_multi_graph_http_tipc_and_rbac() {
         multi_csv.text()
     );
 
-    // 4. Multi-graph TIPC unary & streaming (`UNION` of edges from 2 graphs -> ColumnEncoding::Edge + COL_FLAG_HAS_GRAPH)
+    // 4. Server TIPC provenance + STREAM_FLAG_MULTI_GRAPH:
+    // 4a. Single-graph `USE "org/finance"` sent to `/v1/dbs/social/query`: TIPC ALWAYS carries
+    //     canonical graph provenance `"org/finance"` (so a multi-tab UI knows the true owning
+    //     graph even though the tab's default was `social`), while `is_multi_graph()` is `false`
+    //     so single-graph text formatting stays `_e0`!
+    let single_use_tipc = http_request(
+        addr,
+        "POST",
+        "/v1/dbs/social/query",
+        &[
+            admin,
+            ("Content-Type", "text/plain"),
+            ("Accept", tucodb::IPC_MIME_TYPE),
+        ],
+        br#"USE "org/finance" MATCH (?a)-[?e :Paid]->(?b) RETURN ?e"#,
+    )
+    .await;
+    assert_eq!(single_use_tipc.status, 200, "{}", single_use_tipc.text());
+    let single_dec = tucodb::decode_ipc_stream(&single_use_tipc.body).unwrap();
+    assert!(!single_dec.is_multi_graph());
+    assert_eq!(
+        single_dec.batches[0].columns[0][0],
+        tucodb::ResolvedValue::ScopedEdge {
+            id: 0,
+            graph: std::sync::Arc::from("org/finance"),
+        }
+    );
+
+    // 4b. Plain single-graph query on `/v1/dbs/social/query/stream`: also carries graph `"social"`
+    //     with `is_multi_graph() == false`!
+    let single_plain_tipc = http_request(
+        addr,
+        "POST",
+        "/v1/dbs/social/query/stream",
+        &[
+            admin,
+            ("Content-Type", "text/plain"),
+            ("Accept", tucodb::IPC_MIME_TYPE),
+        ],
+        b"MATCH (?a)-[?e :Knows]->(?b) RETURN ?e",
+    )
+    .await;
+    assert_eq!(
+        single_plain_tipc.status,
+        200,
+        "{}",
+        single_plain_tipc.text()
+    );
+    let single_plain_dec = tucodb::decode_ipc_stream(&single_plain_tipc.body).unwrap();
+    assert!(!single_plain_dec.is_multi_graph());
+    assert_eq!(
+        single_plain_dec.batches[0].columns[0][0],
+        tucodb::ResolvedValue::ScopedEdge {
+            id: 0,
+            graph: std::sync::Arc::from("social"),
+        }
+    );
+
+    // 4c. Multi-graph TIPC unary & streaming (`UNION` of edges from 2 graphs -> ColumnEncoding::Edge
+    //     + COL_FLAG_HAS_GRAPH + STREAM_FLAG_MULTI_GRAPH = 1)
     let union_edges_q = r#"USE social MATCH (?a)-[?e :Knows]->(?b) RETURN ?e
         UNION
         USE "org/finance" MATCH (?a)-[?e :Paid]->(?b) RETURN ?e"#;
@@ -2079,6 +2138,7 @@ async fn test_multi_graph_http_tipc_and_rbac() {
         assert_eq!(ipc_resp.status, 200, "{endpoint}: {}", ipc_resp.text());
         let decoded = tucodb::decode_ipc_stream(&ipc_resp.body).unwrap();
         assert!(decoded.error.is_none());
+        assert!(decoded.is_multi_graph());
         assert_eq!(decoded.total_rows, 2);
         assert_eq!(
             decoded.batches[0].encodings,

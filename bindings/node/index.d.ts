@@ -433,6 +433,7 @@ export declare class ColumnView implements Iterable<QueryValue> {
   asFloat32(): Float32Array | null;
   asUint64(): BigUint64Array | null;
   asBoolBitmap(): Uint8Array | null;
+  graphAt(index: number): string | null;
   get(index: number): QueryValue;
   toArray(): QueryValue[];
   [Symbol.iterator](): IterableIterator<QueryValue>;
@@ -471,6 +472,7 @@ export type IpcFrame =
 
 export declare class IpcStreamDecoder {
   readonly columns: readonly string[];
+  readonly isMultiGraph: boolean;
   push(chunk: Uint8Array): IpcFrame[];
   finish(): void;
 }

@@ -7,6 +7,7 @@ export const IPC_VERSION = 1;
 const STREAM_HEADER_SIZE = 8;
 const MESSAGE_HEADER_SIZE = 8;
 const COL_DESC_SIZE = 40;
+const STREAM_FLAG_MULTI_GRAPH = 0x0001;
 const COL_FLAG_HAS_VALIDITY = 0x01;
 const COL_FLAG_HAS_GRAPH = 0x02;
 function decodeEdgeGraphDict(buf) {
@@ -124,7 +125,7 @@ function decodeNodeNamePayload(kind, payload) {
 function bigintToJsInt(v) {
     return v >= MIN_SAFE_BIGINT && v <= MAX_SAFE_BIGINT ? Number(v) : v;
 }
-function decodeMixedAt(bytes, state) {
+function decodeMixedAt(bytes, state, qualifyEdges = false) {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (state.pos >= bytes.length) {
         throw new TucoError("ERR_TUCODB_IPC", "Truncated Mixed value in TIPC stream");
@@ -179,7 +180,7 @@ function decodeMixedAt(bytes, state) {
             state.pos += 4;
             const graph = utf8Decoder.decode(bytes.subarray(state.pos, state.pos + glen));
             state.pos += glen;
-            return new GraphEdge(id, graph);
+            return new GraphEdge(id, graph, qualifyEdges);
         }
         case 10: {
             const id = Number(dv.getBigUint64(state.pos, true));
@@ -218,7 +219,7 @@ function decodeMixedAt(bytes, state) {
             state.pos += 4;
             const out = new Array(count);
             for (let i = 0; i < count; i++)
-                out[i] = decodeMixedAt(bytes, state);
+                out[i] = decodeMixedAt(bytes, state, qualifyEdges);
             return out;
         }
         case 13: {
@@ -230,7 +231,7 @@ function decodeMixedAt(bytes, state) {
                 state.pos += 4;
                 const key = utf8Decoder.decode(bytes.subarray(state.pos, state.pos + klen));
                 state.pos += klen;
-                out[key] = decodeMixedAt(bytes, state);
+                out[key] = decodeMixedAt(bytes, state, qualifyEdges);
             }
             return out;
         }
@@ -270,7 +271,7 @@ function decodeMixedAt(bytes, state) {
                 const here = nodes[i];
                 const next = nodes[i + 1];
                 steps[i] = {
-                    edge: new GraphEdge(eid, graph),
+                    edge: new GraphEdge(eid, graph, qualifyEdges),
                     label,
                     from: inverse ? next : here,
                     to: inverse ? here : next,
@@ -307,7 +308,8 @@ export class ColumnView {
     _offsets;
     _graphDict;
     _graphIndices;
-    constructor(name, encoding, length, nullCount, dim, validity, buf0, buf1, buf2, graphDict = null) {
+    _qualifyEdges;
+    constructor(name, encoding, length, nullCount, dim, validity, buf0, buf1, buf2, graphDict = null, qualifyEdges = false) {
         this.name = name;
         this.encoding = encoding;
         this.length = length;
@@ -318,6 +320,7 @@ export class ColumnView {
         this._buf1 = buf1;
         this._buf2 = buf2;
         this._graphDict = graphDict;
+        this._qualifyEdges = qualifyEdges;
     }
     isValid(index) {
         if (this.encoding === ColumnEncoding.Null)
@@ -424,7 +427,7 @@ export class ColumnView {
                         }
                         graph = this._graphDict[this._graphIndices[i]];
                     }
-                    return new GraphEdge(id, graph);
+                    return new GraphEdge(id, graph, this._qualifyEdges);
                 }
                 return new GraphEdge(id);
             }
@@ -450,7 +453,7 @@ export class ColumnView {
             case ColumnEncoding.Mixed: {
                 const offsets = this._getOffsets(this._buf0);
                 const slice = this._buf1.subarray(offsets[i], offsets[i + 1]);
-                return decodeMixedAt(slice, { pos: 0 });
+                return decodeMixedAt(slice, { pos: 0 }, this._qualifyEdges);
             }
         }
     }
@@ -596,7 +599,7 @@ function decodeSchemaBody(body) {
     }
     return cols;
 }
-function decodeRecordBatchBody(columns, body) {
+function decodeRecordBatchBody(columns, body, qualifyEdges = false) {
     if (body.length < 8) {
         throw new TucoError("ERR_TUCODB_IPC", "Truncated TIPC RecordBatch header");
     }
@@ -651,7 +654,7 @@ function decodeRecordBatchBody(columns, body) {
                 throw new TucoError("ERR_TUCODB_IPC", "Truncated TIPC Edge graph indices buffer");
             }
         }
-        views[c] = new ColumnView(columns[c] ?? `col${c}`, encoding, numRows, nullCount, dim, validity, b0, b1, b2, graphDict);
+        views[c] = new ColumnView(columns[c] ?? `col${c}`, encoding, numRows, nullCount, dim, validity, b0, b1, b2, graphDict, qualifyEdges);
     }
     return new ColumnarBatch(columns, numRows, views);
 }
@@ -705,6 +708,7 @@ function validateStreamHeader(buf, offset) {
     if (version !== IPC_VERSION) {
         throw new TucoError("ERR_TUCODB_IPC", `Unsupported TIPC version ${version}`);
     }
+    return dv.getUint16(6, true);
 }
 export class IpcStreamDecoder {
     _chunks = [];
@@ -712,9 +716,13 @@ export class IpcStreamDecoder {
     /** Bytes to wait for before there is anything new to decode. */
     _need = STREAM_HEADER_SIZE;
     _headerParsed = false;
+    _streamFlags = 0;
     _columns = [];
     get columns() {
         return this._columns;
+    }
+    get isMultiGraph() {
+        return (this._streamFlags & STREAM_FLAG_MULTI_GRAPH) !== 0;
     }
     push(chunk) {
         if (chunk.byteLength === 0)
@@ -736,7 +744,7 @@ export class IpcStreamDecoder {
         let pos = 0;
         const frames = [];
         if (!this._headerParsed) {
-            validateStreamHeader(data, 0);
+            this._streamFlags = validateStreamHeader(data, 0);
             this._headerParsed = true;
             pos = STREAM_HEADER_SIZE;
         }
@@ -762,7 +770,7 @@ export class IpcStreamDecoder {
                 case MSG_RECORD_BATCH:
                     frames.push({
                         type: "batch",
-                        batch: decodeRecordBatchBody(this._columns, new Uint8Array(bodySlice)),
+                        batch: decodeRecordBatchBody(this._columns, new Uint8Array(bodySlice), this.isMultiGraph),
                     });
                     break;
                 case MSG_END_OF_STREAM: {
@@ -802,7 +810,8 @@ export function decodeIpcStream(bytes) {
         throw new TucoError("ERR_TUCODB_IPC", "Truncated TIPC stream header");
     }
     const aligned = bytes.byteOffset % 8 === 0 ? bytes : new Uint8Array(bytes);
-    validateStreamHeader(aligned, 0);
+    const streamFlags = validateStreamHeader(aligned, 0);
+    const qualifyEdges = (streamFlags & STREAM_FLAG_MULTI_GRAPH) !== 0;
     let pos = STREAM_HEADER_SIZE;
     let columns = [];
     const batches = [];
@@ -829,7 +838,7 @@ export function decodeIpcStream(bytes) {
                 columns = decodeSchemaBody(body);
                 break;
             case MSG_RECORD_BATCH:
-                batches.push(decodeRecordBatchBody(columns, body));
+                batches.push(decodeRecordBatchBody(columns, body, qualifyEdges));
                 break;
             case MSG_END_OF_STREAM: {
                 const eosDv = new DataView(body.buffer, body.byteOffset, body.byteLength);
