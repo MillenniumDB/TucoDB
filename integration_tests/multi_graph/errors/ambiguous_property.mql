@@ -1,0 +1,2 @@
+MATCH GRAPH social { (?p :Person) }, GRAPH finance { (?p :Customer) }
+RETURN ?p.name

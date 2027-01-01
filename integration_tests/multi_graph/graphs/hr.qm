@@ -1,0 +1,42 @@
+Ada :Employee name:"Ada Byron" dept:"R&D"
+Grace :Employee name:"Admiral Hopper" dept:"Systems"
+DeptRD :Department name:"R&D"
+DeptSys :Department name:"Systems"
+H01 :Extra
+H02 :Extra
+H03 :Extra
+H04 :Extra
+H05 :Extra
+H06 :Extra
+H07 :Extra
+H08 :Extra
+H09 :Extra
+H10 :Extra
+H11 :Extra
+H12 :Extra
+H13 :Extra
+H14 :Extra
+H15 :Extra
+H16 :Extra
+H17 :Extra
+H18 :Extra
+Ada->DeptRD :WorksIn
+Grace->DeptSys :WorksIn
+H01->H02 :ExtraLink
+H02->H03 :ExtraLink
+H03->H04 :ExtraLink
+H04->H05 :ExtraLink
+H05->H06 :ExtraLink
+H06->H07 :ExtraLink
+H07->H08 :ExtraLink
+H08->H09 :ExtraLink
+H09->H10 :ExtraLink
+H10->H11 :ExtraLink
+H11->H12 :ExtraLink
+H12->H13 :ExtraLink
+H13->H14 :ExtraLink
+H14->H15 :ExtraLink
+H15->H16 :ExtraLink
+H16->H17 :ExtraLink
+H17->H18 :ExtraLink
+H18->H01 :ExtraLink

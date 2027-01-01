@@ -92,11 +92,38 @@ struct RunContext {
 }
 
 struct DatasetResult {
-    name: String,
+    label: String,
     total: usize,
     passed: usize,
     failed: usize,
     output: String,
+}
+
+enum QueryTarget {
+    SingleDb(PathBuf),
+    MultiDir {
+        dir: PathBuf,
+        default_graph: Option<String>,
+    },
+}
+
+impl QueryTarget {
+    fn build_query_cmd(&self, tucodb_bin: &Path, query_file: &Path) -> Command {
+        let mut cmd = Command::new(tucodb_bin);
+        cmd.args(["query", "--csv", "--file"]).arg(query_file);
+        match self {
+            Self::SingleDb(db_path) => {
+                cmd.arg(db_path);
+            }
+            Self::MultiDir { dir, default_graph } => {
+                cmd.arg("--dir").arg(dir);
+                if let Some(def) = default_graph {
+                    cmd.arg("--default").arg(def);
+                }
+            }
+        }
+        cmd
+    }
 }
 
 struct TempDirGuard {
@@ -534,20 +561,133 @@ fn write_diff_snippet(
     }
 }
 
-fn ensure_ds_header(out: &mut String, printed: &mut bool, ds_name: &str, colors: &Colors) {
+fn ensure_ds_header(
+    out: &mut String,
+    printed: &mut bool,
+    ds_name: &str,
+    ds_label: &str,
+    colors: &Colors,
+) {
     if !*printed {
         let _ = writeln!(
             out,
-            "\n{}{}[{}]{} {}({}/db.qm){}",
-            colors.cyan, colors.bold, ds_name, colors.reset, colors.dim, ds_name, colors.reset
+            "\n{}{}[{}]{} {}({}){}",
+            colors.cyan, colors.bold, ds_name, colors.reset, colors.dim, ds_label, colors.reset
         );
         *printed = true;
     }
 }
 
+fn import_qm_checked(
+    tucodb_bin: &Path,
+    qm_path: &Path,
+    db_path: &Path,
+    display_qm: &str,
+    ds_name: &str,
+    ds_label: &str,
+    c: &Colors,
+    out: &mut String,
+    header_printed: &mut bool,
+    ds_total: &mut usize,
+    ds_failed: &mut usize,
+) -> bool {
+    if let Some(parent) = db_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let import_res = Command::new(tucodb_bin)
+        .arg("import")
+        .arg(qm_path)
+        .arg(db_path)
+        .output();
+
+    let import_output = match import_res {
+        Ok(o) => o,
+        Err(e) => {
+            ensure_ds_header(out, header_printed, ds_name, ds_label, c);
+            let _ = writeln!(
+                out,
+                "  {}FAIL{}  Failed to invoke tucodb import for {display_qm}: {e}",
+                c.bold_red, c.reset
+            );
+            return false;
+        }
+    };
+
+    let mut import_combined = String::from_utf8_lossy(&import_output.stdout).into_owned();
+    if !import_output.stderr.is_empty() {
+        if !import_combined.is_empty() && !import_combined.ends_with('\n') {
+            import_combined.push('\n');
+        }
+        import_combined.push_str(&String::from_utf8_lossy(&import_output.stderr));
+    }
+
+    if !import_output.status.success() {
+        ensure_ds_header(out, header_printed, ds_name, ds_label, c);
+        let _ = writeln!(
+            out,
+            "  {}FAIL{}  Bulk import failed for {display_qm}",
+            c.bold_red, c.reset
+        );
+        for line in import_combined.lines() {
+            let _ = writeln!(
+                out,
+                "        {}{}{}",
+                c.red,
+                line.trim_end_matches('\r'),
+                c.reset
+            );
+        }
+        return false;
+    }
+
+    // Enforce minimum dataset size
+    let (node_count, edge_count) = parse_import_counts(&import_combined);
+    match (node_count, edge_count) {
+        (Some(nodes), Some(edges)) if nodes >= MIN_NODES && edges >= MIN_EDGES => {}
+        (Some(nodes), Some(edges)) => {
+            *ds_total += 1;
+            *ds_failed += 1;
+            ensure_ds_header(out, header_printed, ds_name, ds_label, c);
+            let _ = writeln!(
+                out,
+                "  {}FAIL{}  {display_qm} {}[min-size]{}",
+                c.bold_red, c.reset, c.dim, c.reset
+            );
+            let _ = writeln!(
+                out,
+                "        {}Dataset has {nodes} nodes and {edges} edges (minimum required: {MIN_NODES} nodes and {MIN_EDGES} edges){}",
+                c.red, c.reset
+            );
+        }
+        _ => {
+            *ds_total += 1;
+            *ds_failed += 1;
+            ensure_ds_header(out, header_printed, ds_name, ds_label, c);
+            let _ = writeln!(
+                out,
+                "  {}FAIL{}  {display_qm} {}[min-size]{}",
+                c.bold_red, c.reset, c.dim, c.reset
+            );
+            let _ = writeln!(
+                out,
+                "        {}Could not determine imported node/edge counts from tucodb import output{}",
+                c.red, c.reset
+            );
+        }
+    }
+    true
+}
+
 fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
     let ds_name = ds_dir.file_name()?.to_string_lossy().into_owned();
     let db_qm = ds_dir.join("db.qm");
+    let graphs_dir = ds_dir.join("graphs");
+    let is_multi_graph = !db_qm.is_file() && graphs_dir.is_dir();
+    let ds_label = if is_multi_graph {
+        format!("{ds_name}/graphs/")
+    } else {
+        format!("{ds_name}/db.qm")
+    };
     let pre_dir = ds_dir.join("pre");
     let queries_dir = ds_dir.join("queries");
     let results_dir = ds_dir.join("results");
@@ -576,139 +716,151 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
     let mut out = String::new();
     let mut header_printed = false;
     if !ctx.failures_only {
-        ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+        ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
     }
 
     let mut ds_total = 0usize;
     let mut ds_passed = 0usize;
     let mut ds_failed = 0usize;
 
-    if !db_qm.is_file() {
-        ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
-        let _ = writeln!(
-            out,
-            "  {}FAIL{}  Missing graph file: {ds_name}/db.qm",
-            c.bold_red, c.reset
-        );
-        return Some(DatasetResult {
-            name: ds_name,
-            total: 1,
-            passed: 0,
-            failed: 1,
-            output: out,
-        });
-    }
-
-    let db_dir = ctx.db_out_dir.join(format!("{ds_name}.db"));
-    if db_dir.is_dir() {
-        let _ = fs::remove_dir_all(&db_dir);
-    } else if db_dir.exists() {
-        let _ = fs::remove_file(&db_dir);
-    }
-
-    let import_res = Command::new(&ctx.tucodb_bin)
-        .arg("import")
-        .arg(&db_qm)
-        .arg(&db_dir)
-        .output();
-
-    let import_output = match import_res {
-        Ok(o) => o,
-        Err(e) => {
-            ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+    let query_target = if is_multi_graph {
+        let qm_files: Vec<String> = collect_files_recursive(&graphs_dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|rel| rel.ends_with(".qm"))
+            .collect();
+        if qm_files.is_empty() {
+            ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
             let _ = writeln!(
                 out,
-                "  {}FAIL{}  Failed to invoke tucodb import for {ds_name}/db.qm: {e}",
+                "  {}FAIL{}  No .qm files found under {ds_name}/graphs/",
                 c.bold_red, c.reset
             );
             return Some(DatasetResult {
-                name: ds_name,
+                label: ds_label,
                 total: 1,
                 passed: 0,
                 failed: 1,
                 output: out,
             });
         }
+
+        let ws_dir = ctx.db_out_dir.join(&ds_name);
+        if ws_dir.is_dir() {
+            let _ = fs::remove_dir_all(&ws_dir);
+        } else if ws_dir.exists() {
+            let _ = fs::remove_file(&ws_dir);
+        }
+        if let Err(e) = fs::create_dir_all(&ws_dir) {
+            ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
+            let _ = writeln!(
+                out,
+                "  {}FAIL{}  Failed to create workspace dir for {ds_name}: {e}",
+                c.bold_red, c.reset
+            );
+            return Some(DatasetResult {
+                label: ds_label,
+                total: 1,
+                passed: 0,
+                failed: 1,
+                output: out,
+            });
+        }
+
+        for rel in &qm_files {
+            let qm_path = graphs_dir.join(rel);
+            let db_rel = format!("{}.db", rel.strip_suffix(".qm").unwrap_or(rel));
+            let db_path = ws_dir.join(&db_rel);
+            let display_qm = format!("{ds_name}/graphs/{rel}");
+            if !import_qm_checked(
+                &ctx.tucodb_bin,
+                &qm_path,
+                &db_path,
+                &display_qm,
+                &ds_name,
+                &ds_label,
+                c,
+                &mut out,
+                &mut header_printed,
+                &mut ds_total,
+                &mut ds_failed,
+            ) {
+                return Some(DatasetResult {
+                    label: ds_label,
+                    total: ds_total.max(1),
+                    passed: ds_passed,
+                    failed: ds_failed.max(1),
+                    output: out,
+                });
+            }
+        }
+
+        let default_graph = fs::read_to_string(ds_dir.join("default.txt"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        QueryTarget::MultiDir {
+            dir: ws_dir,
+            default_graph,
+        }
+    } else {
+        if !db_qm.is_file() {
+            ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
+            let _ = writeln!(
+                out,
+                "  {}FAIL{}  Missing graph file: {ds_name}/db.qm",
+                c.bold_red, c.reset
+            );
+            return Some(DatasetResult {
+                label: ds_label,
+                total: 1,
+                passed: 0,
+                failed: 1,
+                output: out,
+            });
+        }
+
+        let db_dir = ctx.db_out_dir.join(format!("{ds_name}.db"));
+        if db_dir.is_dir() {
+            let _ = fs::remove_dir_all(&db_dir);
+        } else if db_dir.exists() {
+            let _ = fs::remove_file(&db_dir);
+        }
+
+        let display_qm = format!("{ds_name}/db.qm");
+        if !import_qm_checked(
+            &ctx.tucodb_bin,
+            &db_qm,
+            &db_dir,
+            &display_qm,
+            &ds_name,
+            &ds_label,
+            c,
+            &mut out,
+            &mut header_printed,
+            &mut ds_total,
+            &mut ds_failed,
+        ) {
+            return Some(DatasetResult {
+                label: ds_label,
+                total: ds_total.max(1),
+                passed: ds_passed,
+                failed: ds_failed.max(1),
+                output: out,
+            });
+        }
+
+        QueryTarget::SingleDb(db_dir)
     };
-
-    let mut import_combined = String::from_utf8_lossy(&import_output.stdout).into_owned();
-    if !import_output.stderr.is_empty() {
-        if !import_combined.is_empty() && !import_combined.ends_with('\n') {
-            import_combined.push('\n');
-        }
-        import_combined.push_str(&String::from_utf8_lossy(&import_output.stderr));
-    }
-
-    if !import_output.status.success() {
-        ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
-        let _ = writeln!(
-            out,
-            "  {}FAIL{}  Bulk import failed for {ds_name}/db.qm",
-            c.bold_red, c.reset
-        );
-        for line in import_combined.lines() {
-            let _ = writeln!(
-                out,
-                "        {}{}{}",
-                c.red,
-                line.trim_end_matches('\r'),
-                c.reset
-            );
-        }
-        return Some(DatasetResult {
-            name: ds_name,
-            total: 1,
-            passed: 0,
-            failed: 1,
-            output: out,
-        });
-    }
-
-    // Enforce minimum dataset size
-    let (node_count, edge_count) = parse_import_counts(&import_combined);
-    match (node_count, edge_count) {
-        (Some(nodes), Some(edges)) if nodes >= MIN_NODES && edges >= MIN_EDGES => {}
-        (Some(nodes), Some(edges)) => {
-            ds_total += 1;
-            ds_failed += 1;
-            ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
-            let _ = writeln!(
-                out,
-                "  {}FAIL{}  db.qm {}[min-size]{}",
-                c.bold_red, c.reset, c.dim, c.reset
-            );
-            let _ = writeln!(
-                out,
-                "        {}Dataset has {nodes} nodes and {edges} edges (minimum required: {MIN_NODES} nodes and {MIN_EDGES} edges){}",
-                c.red, c.reset
-            );
-        }
-        _ => {
-            ds_total += 1;
-            ds_failed += 1;
-            ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
-            let _ = writeln!(
-                out,
-                "  {}FAIL{}  db.qm {}[min-size]{}",
-                c.bold_red, c.reset, c.dim, c.reset
-            );
-            let _ = writeln!(
-                out,
-                "        {}Could not determine imported node/edge counts from tucodb import output{}",
-                c.red, c.reset
-            );
-        }
-    }
 
     // Execute optional pre/ setup queries in alphabetical order
     if pre_dir.is_dir() {
         let pre_files = collect_files_recursive(&pre_dir).unwrap_or_default();
         for rel in pre_files {
             let pre_path = pre_dir.join(&rel);
-            let output = Command::new(&ctx.tucodb_bin)
-                .args(["query", "--csv", "--file"])
-                .arg(&pre_path)
-                .arg(&db_dir)
+            let output = query_target
+                .build_query_cmd(&ctx.tucodb_bin, &pre_path)
                 .output();
 
             match output {
@@ -721,7 +873,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                     let rc = o.status.code().unwrap_or(-1);
                     ds_total += 1;
                     ds_failed += 1;
-                    ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+                    ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
                     let _ = writeln!(
                         out,
                         "  {}FAIL{}  pre/{rel} {}[pre]{}",
@@ -742,7 +894,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                         );
                     }
                     return Some(DatasetResult {
-                        name: ds_name,
+                        label: ds_label,
                         total: ds_total,
                         passed: ds_passed,
                         failed: ds_failed,
@@ -752,7 +904,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                 Err(e) => {
                     ds_total += 1;
                     ds_failed += 1;
-                    ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+                    ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
                     let _ = writeln!(
                         out,
                         "  {}FAIL{}  pre/{rel} {}[pre]{}",
@@ -764,7 +916,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
                         c.red, c.reset
                     );
                     return Some(DatasetResult {
-                        name: ds_name,
+                        label: ds_label,
                         total: ds_total,
                         passed: ds_passed,
                         failed: ds_failed,
@@ -797,7 +949,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
 
         let Some((expected_path, matched_rel)) = found else {
             ds_failed += 1;
-            ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+            ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
             let _ = writeln!(out, "  {}FAIL{}  {rel}{tag}", c.bold_red, c.reset);
             let _ = writeln!(
                 out,
@@ -809,17 +961,15 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
 
         matched_results.insert(matched_rel);
 
-        let query_res = Command::new(&ctx.tucodb_bin)
-            .args(["query", "--csv", "--file"])
-            .arg(&query_path)
-            .arg(&db_dir)
+        let query_res = query_target
+            .build_query_cmd(&ctx.tucodb_bin, &query_path)
             .output();
 
         let query_out = match query_res {
             Ok(o) => o,
             Err(e) => {
                 ds_failed += 1;
-                ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+                ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
                 let _ = writeln!(out, "  {}FAIL{}  {rel}{tag}", c.bold_red, c.reset);
                 let _ = writeln!(
                     out,
@@ -833,7 +983,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
         if !query_out.status.success() {
             let rc = query_out.status.code().unwrap_or(-1);
             ds_failed += 1;
-            ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+            ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
             let _ = writeln!(out, "  {}FAIL{}  {rel}{tag}", c.bold_red, c.reset);
             let _ = writeln!(
                 out,
@@ -856,7 +1006,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
             Ok(s) => s,
             Err(e) => {
                 ds_failed += 1;
-                ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+                ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
                 let _ = writeln!(out, "  {}FAIL{}  {rel}{tag}", c.bold_red, c.reset);
                 let _ = writeln!(
                     out,
@@ -876,7 +1026,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
 
         if exp_header != act_header {
             ds_failed += 1;
-            ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+            ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
             let _ = writeln!(out, "  {}FAIL{}  {rel}{tag}", c.bold_red, c.reset);
             let _ = writeln!(out, "        {}CSV header mismatch:{}", c.red, c.reset);
             let _ = writeln!(out, "        {}- expected: {exp_header}{}", c.red, c.reset);
@@ -911,7 +1061,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
             }
         } else {
             ds_failed += 1;
-            ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+            ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
             let _ = writeln!(out, "  {}FAIL{}  {rel}{tag}", c.bold_red, c.reset);
             let (label_exp, label_act) = if is_ordered {
                 ("expected (ordered)", "actual (ordered)")
@@ -929,7 +1079,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
             if !matched_results.contains(&r_rel) {
                 ds_total += 1;
                 ds_failed += 1;
-                ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+                ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
                 let _ = writeln!(
                     out,
                     "  {}FAIL{}  results/{r_rel} {}[orphan]{}",
@@ -948,17 +1098,15 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
     for rel in &error_files {
         ds_total += 1;
         let err_query_path = errors_dir.join(rel);
-        let err_res = Command::new(&ctx.tucodb_bin)
-            .args(["query", "--csv", "--file"])
-            .arg(&err_query_path)
-            .arg(&db_dir)
+        let err_res = query_target
+            .build_query_cmd(&ctx.tucodb_bin, &err_query_path)
             .output();
 
         let err_out = match err_res {
             Ok(o) => o,
             Err(e) => {
                 ds_failed += 1;
-                ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+                ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
                 let _ = writeln!(
                     out,
                     "  {}FAIL{}  errors/{rel} {}[error]{}",
@@ -978,7 +1126,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
 
         if err_out.status.success() {
             ds_failed += 1;
-            ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+            ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
             let _ = writeln!(
                 out,
                 "  {}FAIL{}  errors/{rel} {}[error]{}",
@@ -991,7 +1139,7 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
             );
         } else if rc == 101 || stderr_str.contains("panicked at") {
             ds_failed += 1;
-            ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+            ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
             let _ = writeln!(
                 out,
                 "  {}FAIL{}  errors/{rel} {}[error]{}",
@@ -1024,12 +1172,12 @@ fn run_dataset(ds_dir: &Path, ctx: &RunContext) -> Option<DatasetResult> {
     }
 
     if ds_total == 0 {
-        ensure_ds_header(&mut out, &mut header_printed, &ds_name, c);
+        ensure_ds_header(&mut out, &mut header_printed, &ds_name, &ds_label, c);
         let _ = writeln!(out, "  {}(no tests found){}", c.yellow, c.reset);
     }
 
     Some(DatasetResult {
-        name: ds_name,
+        label: ds_label,
         total: ds_total,
         passed: ds_passed,
         failed: ds_failed,
@@ -1265,7 +1413,7 @@ fn run() -> i32 {
     println!("------------------------------------------------------------------");
 
     for res in &results {
-        let graph_name = format!("{}/db.qm", res.name);
+        let graph_name = &res.label;
         let (status_str, fai_color) = if res.failed == 0 && res.total > 0 {
             (
                 format!("{}PASS{}", colors.bold_green, colors.reset),

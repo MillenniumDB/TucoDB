@@ -1,0 +1,4 @@
+MATCH
+  GRAPH social { (?p :Person) WHERE ?p.name == "Ada Lovelace" },
+  GRAPH hr { (?p :Employee) WHERE ?p.name == "Ada Byron" }
+RETURN ?p, ?p@social.name AS ?sn, ?p@hr.name AS ?hn

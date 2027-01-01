@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
-use crate::catalog::Value;
 use crate::catalog::ids::{EdgeId, GraphSlot, LabelId, NodeId};
+use crate::catalog::{NodeName, Value};
 use crate::error::{DatabaseError, Result};
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding_iter::BindingIter;
@@ -81,22 +82,22 @@ impl DescribeIter {
         match unwrapped {
             DescribeTarget::NamedNode(name) => {
                 if let Some(nid) = ctx.catalog.get_node(name)? {
-                    self.row = Some(Self::describe_node(&self.flags, ctx, nid)?);
+                    self.row = Some(Self::describe_node(&self.flags, ctx, nid, self.graph_slot)?);
                 }
             }
             DescribeTarget::UintNode(id) => {
                 if let Some(nid) = ctx.catalog.get_node_by_uint64(*id)? {
-                    self.row = Some(Self::describe_node(&self.flags, ctx, nid)?);
+                    self.row = Some(Self::describe_node(&self.flags, ctx, nid, self.graph_slot)?);
                 }
             }
             DescribeTarget::HexNode(hex) => {
                 if let Some(nid) = ctx.catalog.get_node_by_hex(hex)? {
-                    self.row = Some(Self::describe_node(&self.flags, ctx, nid)?);
+                    self.row = Some(Self::describe_node(&self.flags, ctx, nid, self.graph_slot)?);
                 }
             }
             DescribeTarget::UuidNode(uuid) => {
                 if let Some(nid) = ctx.catalog.get_node_by_uuid(uuid)? {
-                    self.row = Some(Self::describe_node(&self.flags, ctx, nid)?);
+                    self.row = Some(Self::describe_node(&self.flags, ctx, nid, self.graph_slot)?);
                 }
             }
             DescribeTarget::Edge(id) => {
@@ -114,6 +115,7 @@ impl DescribeIter {
         ctx: &ExecutionContext,
         nid: NodeId,
         limit: Option<u64>,
+        graph_slot: Option<GraphSlot>,
     ) -> Result<Value> {
         if limit == Some(0) {
             return Ok(Value::List(Vec::new()));
@@ -154,9 +156,23 @@ impl DescribeIter {
             let label_name = ctx.catalog.get_label_name(label_id).unwrap_or_default();
 
             let mut entry = BTreeMap::new();
-            entry.insert("edge".to_string(), Value::Edge(edge_id));
+            let edge_val = match graph_slot {
+                Some(slot) => Value::ScopedEdge(slot, edge_id),
+                None => Value::Edge(edge_id),
+            };
+            let to_val = match graph_slot {
+                Some(_) => {
+                    let name = ctx
+                        .catalog
+                        .get_node_name_typed(to_id)?
+                        .unwrap_or(NodeName::Uint64(to_id.id));
+                    Value::NodeName(Arc::new(name))
+                }
+                None => Value::Node(to_id),
+            };
+            entry.insert("edge".to_string(), edge_val);
             entry.insert("label".to_string(), Value::string(label_name));
-            entry.insert("to".to_string(), Value::Node(to_id));
+            entry.insert("to".to_string(), to_val);
             out.push(Value::Dict(entry));
         }
         Ok(Value::List(out))
@@ -166,6 +182,7 @@ impl DescribeIter {
         ctx: &ExecutionContext,
         nid: NodeId,
         limit: Option<u64>,
+        graph_slot: Option<GraphSlot>,
     ) -> Result<Value> {
         if limit == Some(0) {
             return Ok(Value::List(Vec::new()));
@@ -206,8 +223,22 @@ impl DescribeIter {
             let label_name = ctx.catalog.get_label_name(label_id).unwrap_or_default();
 
             let mut entry = BTreeMap::new();
-            entry.insert("edge".to_string(), Value::Edge(edge_id));
-            entry.insert("from".to_string(), Value::Node(from_id));
+            let edge_val = match graph_slot {
+                Some(slot) => Value::ScopedEdge(slot, edge_id),
+                None => Value::Edge(edge_id),
+            };
+            let from_val = match graph_slot {
+                Some(_) => {
+                    let name = ctx
+                        .catalog
+                        .get_node_name_typed(from_id)?
+                        .unwrap_or(NodeName::Uint64(from_id.id));
+                    Value::NodeName(Arc::new(name))
+                }
+                None => Value::Node(from_id),
+            };
+            entry.insert("edge".to_string(), edge_val);
+            entry.insert("from".to_string(), from_val);
             entry.insert("label".to_string(), Value::string(label_name));
             out.push(Value::Dict(entry));
         }
@@ -218,6 +249,7 @@ impl DescribeIter {
         flags: &[DescribeFlag],
         ctx: &ExecutionContext,
         nid: NodeId,
+        graph_slot: Option<GraphSlot>,
     ) -> Result<Vec<Value>> {
         let mut values = Vec::with_capacity(flags.len());
         for flag in flags {
@@ -249,8 +281,12 @@ impl DescribeIter {
                         Value::Dict(props)
                     }
                 }
-                DescribeFlagKind::Outgoing => Self::collect_node_outgoing(ctx, nid, flag.limit)?,
-                DescribeFlagKind::Incoming => Self::collect_node_incoming(ctx, nid, flag.limit)?,
+                DescribeFlagKind::Outgoing => {
+                    Self::collect_node_outgoing(ctx, nid, flag.limit, graph_slot)?
+                }
+                DescribeFlagKind::Incoming => {
+                    Self::collect_node_incoming(ctx, nid, flag.limit, graph_slot)?
+                }
             };
             values.push(val);
         }
@@ -388,7 +424,7 @@ impl BindingIter for DescribeIter {
                             self.skipped_count += 1;
                             None
                         } else {
-                            Some(Self::describe_node(&self.flags, ctx, nid))
+                            Some(Self::describe_node(&self.flags, ctx, nid, self.graph_slot))
                         }
                     }
                     Some(DescribedEntity::Edge(eid)) => {

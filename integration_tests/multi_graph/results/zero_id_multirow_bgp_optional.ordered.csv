@@ -1,0 +1,5 @@
+?a,?b,?c,?tx,?amt
+Shared,Peer1,Peer1,_e0@finance,777
+Shared,Peer1,Peer2,_e0@finance,777
+Shared,Peer2,Peer1,_e0@finance,777
+Shared,Peer2,Peer2,_e0@finance,777

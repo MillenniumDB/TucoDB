@@ -209,35 +209,12 @@ impl BindingExpr for StrExpr {
         match &*val {
             Value::Null => Ok(Cow::Owned(Value::Null)),
             Value::String(_) => Ok(val),
-            Value::ScopedEdge(slot, eid) => {
-                let gname = if ctx.is_multi_graph() {
-                    ctx.graph_name(*slot).map(|s| s.as_ref())
-                } else {
-                    None
-                };
-                Ok(Cow::Owned(Value::string(format_scoped_edge(eid.id, gname))))
-            }
-            Value::ScopedPath(slot, p) => {
-                let cat = ctx.catalog_for(*slot).unwrap_or(&ctx.catalog);
-                let mut local_names = NameCache::default();
-                let formatted = if include_edges && ctx.is_multi_graph() {
-                    let gname = ctx.graph_name(*slot).map(|s| s.as_ref());
-                    let mut out = format!("({})", local_names.node_name(p.start, cat));
-                    for step in &p.steps {
-                        let lbl = local_names.label_name(step.label_id, cat);
-                        let eid = format_scoped_edge(step.edge_id.id, gname);
-                        if step.inverse {
-                            let _ = write!(out, "<-[{eid} :{lbl}]-");
-                        } else {
-                            let _ = write!(out, "-[{eid} :{lbl}]->");
-                        }
-                        let _ = write!(out, "({})", local_names.node_name(step.node_id, cat));
-                    }
-                    out
-                } else {
-                    p.format_with_cache_options(cat, &mut local_names, include_edges)
-                };
-                Ok(Cow::Owned(Value::string(formatted)))
+            other if ctx.is_multi_graph() => {
+                let s = value_to_str_in_ctx(other, ctx, include_edges)?;
+                match s {
+                    Some(s) => Ok(Cow::Owned(Value::string(s))),
+                    None => Ok(Cow::Owned(Value::Null)),
+                }
             }
             other => {
                 let s = {
@@ -250,5 +227,106 @@ impl BindingExpr for StrExpr {
                 }
             }
         }
+    }
+}
+
+fn format_scoped_path_in_ctx(
+    slot: crate::catalog::GraphSlot,
+    p: &crate::catalog::GraphPath,
+    ctx: &ExecutionContext,
+    include_edges: bool,
+) -> String {
+    let cat = ctx.catalog_for(slot).unwrap_or(&ctx.catalog);
+    let mut local_names = NameCache::default();
+    if include_edges && ctx.is_multi_graph() {
+        let gname = ctx.graph_name(slot).map(|s| s.as_ref());
+        let mut out = format!("({})", local_names.node_name(p.start, cat));
+        for step in &p.steps {
+            let lbl = local_names.label_name(step.label_id, cat);
+            let eid = format_scoped_edge(step.edge_id.id, gname);
+            if step.inverse {
+                let _ = write!(out, "<-[{eid} :{lbl}]-");
+            } else {
+                let _ = write!(out, "-[{eid} :{lbl}]->");
+            }
+            let _ = write!(out, "({})", local_names.node_name(step.node_id, cat));
+        }
+        out
+    } else {
+        p.format_with_cache_options(cat, &mut local_names, include_edges)
+    }
+}
+
+fn value_to_str_in_ctx(
+    val: &Value,
+    ctx: &ExecutionContext,
+    include_edges: bool,
+) -> Result<Option<String>> {
+    match val {
+        Value::Null => Ok(None),
+        Value::String(s) => Ok(Some(s.to_string())),
+        Value::ScopedEdge(slot, eid) => {
+            let gname = ctx.graph_name(*slot).map(|s| s.as_ref());
+            Ok(Some(format_scoped_edge(eid.id, gname)))
+        }
+        Value::ScopedPath(slot, p) => Ok(Some(format_scoped_path_in_ctx(
+            *slot,
+            p,
+            ctx,
+            include_edges,
+        ))),
+        Value::List(items) => {
+            let mut out = String::from("[");
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&format_nested_in_ctx(item, ctx, include_edges)?);
+            }
+            out.push(']');
+            Ok(Some(out))
+        }
+        Value::Dict(map) => {
+            let mut out = String::from("{");
+            for (i, (k, v)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(k);
+                out.push_str(": ");
+                out.push_str(&format_nested_in_ctx(v, ctx, include_edges)?);
+            }
+            out.push('}');
+            Ok(Some(out))
+        }
+        other => value_to_str_cached_options(
+            other,
+            &ctx.catalog,
+            &mut NameCache::default(),
+            include_edges,
+        ),
+    }
+}
+
+fn format_nested_in_ctx(
+    val: &Value,
+    ctx: &ExecutionContext,
+    include_edges: bool,
+) -> Result<String> {
+    match val {
+        Value::ScopedEdge(slot, eid) => {
+            let gname = ctx.graph_name(*slot).map(|s| s.as_ref());
+            Ok(format_scoped_edge(eid.id, gname))
+        }
+        Value::ScopedPath(slot, p) => Ok(format_scoped_path_in_ctx(*slot, p, ctx, include_edges)),
+        Value::List(_) | Value::Dict(_) => {
+            Ok(value_to_str_in_ctx(val, ctx, include_edges)?.unwrap_or_else(|| "null".to_string()))
+        }
+        other => format_nested(
+            other,
+            &ctx.catalog,
+            &mut NameCache::default(),
+            include_edges,
+        ),
     }
 }

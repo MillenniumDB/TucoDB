@@ -1,0 +1,4 @@
+MATCH GRAPH social { (?a :Person)-[:Knows]->(?b), (?a)-[:Likes]->(?c) }
+OPTIONAL { GRAPH finance { (?a)-[?tx :Paid]->(?v) } }
+ORDER BY ?a ASC, ?b ASC, ?c ASC
+RETURN ?a, ?b, ?c, ?tx, ?tx@finance.amount AS ?amt

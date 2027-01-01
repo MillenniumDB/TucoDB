@@ -918,3 +918,467 @@ fn test_call_subquery_union_nested_and_etl_write() {
     assert_eq!(updated.get(2, 1), Some(&ResolvedValue::Int(400))); // Grace
     assert_eq!(updated.get(3, 1), Some(&ResolvedValue::Int(0))); // Linus
 }
+
+#[test]
+fn test_optional_multi_graph_edge_cases() {
+    let ws = sample_workspace();
+    // Add a second :Knows edge from Ada in `social` so inner OPTIONAL yields 2+ rows for Ada.
+    ws.get("social")
+        .unwrap()
+        .execute("MATCH (Ada), (Linus) INSERT (Ada)-[:Knows]->(Linus)")
+        .unwrap();
+
+    // 1. Bug #1 regression: compound OPTIONAL across two graphs (`hr` + `finance`).
+    // Ada matches both `hr` (:Employee) and `finance` (:Paid).
+    // Alan is NOT in `hr` (fails `hr`, so `finance.begin()` is never called for Alan!).
+    // `finance.assign_nulls()` must NOT overwrite `?p = Alan` with stale `Ada`!
+    let compound_opt = ws
+        .query(
+            r#"MATCH GRAPH social { (?p :Person) }
+               OPTIONAL {
+                 GRAPH hr { (?p :Employee) },
+                 GRAPH finance { (?p)-[?tx :Paid]->(?m) }
+               }
+               ORDER BY ?p ASC
+               RETURN ?p, ?m, ?tx@finance.amount AS ?amt"#,
+        )
+        .unwrap();
+    assert_eq!(compound_opt.len(), 4);
+    let rows: Vec<(&str, Option<&str>, Option<i64>)> = (0..compound_opt.len())
+        .map(|i| {
+            let p = node_str(compound_opt.get(i, 0).unwrap());
+            let m = match compound_opt.get(i, 1).unwrap() {
+                ResolvedValue::Null => None,
+                other => Some(node_str(other)),
+            };
+            let amt = match compound_opt.get(i, 2).unwrap() {
+                ResolvedValue::Int(v) => Some(*v),
+                _ => None,
+            };
+            (p, m, amt)
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("Ada", Some("Alan"), Some(250)),
+            ("Alan", None, None),
+            ("Grace", Some("BankX"), Some(400)),
+            ("Linus", None, None),
+        ]
+    );
+
+    // 2. Bug #2 regression: outer variable `?f` (Linus, absent from `finance`) used ONLY in an
+    // inner OPTIONAL / NOT EXISTS inside `GRAPH finance { ... }`. Must NOT short-circuit `finance`!
+    let missing_opt_input = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)-[:Knows]->(?f)
+               WHERE ?p == Grace
+               MATCH GRAPH finance {
+                 (?p)-[?tx1 :Paid]->(?m1)
+                 OPTIONAL { (?f)-[?tx2 :Paid]->(?m2) }
+               }
+               RETURN ?p, ?f, ?m1, ?m2"#,
+        )
+        .unwrap();
+    assert_eq!(missing_opt_input.len(), 1);
+    assert_eq!(node_str(missing_opt_input.get(0, 0).unwrap()), "Grace");
+    assert_eq!(node_str(missing_opt_input.get(0, 1).unwrap()), "Linus");
+    assert_eq!(node_str(missing_opt_input.get(0, 2).unwrap()), "BankX");
+    assert_eq!(missing_opt_input.get(0, 3), Some(&ResolvedValue::Null));
+
+    let missing_not_exists = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)-[:Knows]->(?f)
+               WHERE ?p == Grace
+               MATCH GRAPH finance {
+                 (?p)-[:Paid]->(?m1)
+                 WHERE NOT EXISTS { (?f)-[:Paid]->(?any) } AND ?f IS NOT NULL
+               }
+               RETURN ?p, ?f, ?m1"#,
+        )
+        .unwrap();
+    assert_eq!(missing_not_exists.len(), 1);
+    assert_eq!(node_str(missing_not_exists.get(0, 0).unwrap()), "Grace");
+    assert_eq!(node_str(missing_not_exists.get(0, 1).unwrap()), "Linus");
+    assert_eq!(node_str(missing_not_exists.get(0, 2).unwrap()), "BankX");
+
+    // 3. Bug #3 regression: multi-row inner OPTIONAL inside `GRAPH social` where row 2+ of `?p`
+    // evaluates a filter on `?p.city` (requires `?p` to remain local `Value::Node` inside the scope!).
+    let multi_row_inner_opt = ws
+        .query(
+            r#"MATCH
+                 GRAPH social {
+                   (?p :Person)
+                   OPTIONAL { (?p)-[:Knows]->(?f) WHERE ?p.city == "London" }
+                 },
+                 GRAPH finance { (?p :Customer) }
+               ORDER BY ?p ASC, ?f ASC
+               RETURN ?p, ?f"#,
+        )
+        .unwrap();
+    // Ada (London) knows Alan AND Linus -> 2 rows; Alan (London) knows Grace -> 1 row;
+    // Grace (New York) fails ?p.city == "London" -> 1 row with ?f = null!
+    let pairs: Vec<(&str, Option<&str>)> = (0..multi_row_inner_opt.len())
+        .map(|i| {
+            let p = node_str(multi_row_inner_opt.get(i, 0).unwrap());
+            let f = match multi_row_inner_opt.get(i, 1).unwrap() {
+                ResolvedValue::Null => None,
+                other => Some(node_str(other)),
+            };
+            (p, f)
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("Ada", Some("Alan")),
+            ("Ada", Some("Linus")),
+            ("Alan", Some("Grace")),
+            ("Grace", None),
+        ]
+    );
+
+    // 4. Bug #5 regression: OPTIONAL CALL exporting `?m` (null for Linus) followed by a dependent
+    // OPTIONAL on `hr` using `?m`. Must NOT rebind `?m` freely when `?m` is null!
+    let opt_call_chain = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               OPTIONAL CALL {
+                 USE finance
+                 WITH ?p
+                 MATCH (?p)-[:Paid]->(?m)
+                 RETURN ?m
+               }
+               OPTIONAL {
+                 GRAPH hr { (?m :Employee) }
+               }
+               ORDER BY ?p ASC
+               RETURN ?p, ?m, ?m@hr.dept AS ?dept"#,
+        )
+        .unwrap();
+    assert_eq!(opt_call_chain.len(), 4);
+    // Ada -> Alan (not in hr) -> dept=null
+    assert_eq!(node_str(opt_call_chain.get(0, 0).unwrap()), "Ada");
+    assert_eq!(node_str(opt_call_chain.get(0, 1).unwrap()), "Alan");
+    assert_eq!(opt_call_chain.get(0, 2), Some(&ResolvedValue::Null));
+    // Alan -> Grace (Systems in hr)
+    assert_eq!(node_str(opt_call_chain.get(1, 0).unwrap()), "Alan");
+    assert_eq!(node_str(opt_call_chain.get(1, 1).unwrap()), "Grace");
+    assert_eq!(
+        opt_call_chain.get(1, 2),
+        Some(&ResolvedValue::String("Systems".into()))
+    );
+    // Grace -> BankX (not in hr) -> dept=null
+    assert_eq!(node_str(opt_call_chain.get(2, 0).unwrap()), "Grace");
+    assert_eq!(node_str(opt_call_chain.get(2, 1).unwrap()), "BankX");
+    assert_eq!(opt_call_chain.get(2, 2), Some(&ResolvedValue::Null));
+    // Linus -> m=null -> dept=null (MUST NOT rebind ?m to Ada/Grace/Linus in hr!)
+    assert_eq!(node_str(opt_call_chain.get(3, 0).unwrap()), "Linus");
+    assert_eq!(opt_call_chain.get(3, 1), Some(&ResolvedValue::Null));
+    assert_eq!(opt_call_chain.get(3, 2), Some(&ResolvedValue::Null));
+}
+
+#[test]
+fn test_multi_graph_property_cache_order_by_tensor_and_query_eq() {
+    let ws = sample_workspace();
+    // Give Ada a second, larger payment in `finance` so ORDER BY ?tx.amount DESC LIMIT 1 matters!
+    ws.get("finance")
+        .unwrap()
+        .execute("MATCH (Ada), (BankX) INSERT (Ada)-[:Paid {amount: 999}]->(BankX)")
+        .unwrap();
+    // Give Ada a tensor property in `finance` for TensorDistance inside CALL { USE finance ... }.
+    ws.get("finance")
+        .unwrap()
+        .execute("MATCH (?p) WHERE ?p == Ada SET ?p.vec = TENSOR([1.0, 0.0], FLOAT32)")
+        .unwrap();
+
+    // 1. Bug #4 regression: two sibling GRAPH blocks filtering on the SAME property key `?p.name`
+    // with DIFFERENT values in `social` ("Ada Lovelace") vs `hr` ("Ada Byron").
+    let same_key = ws
+        .query(
+            r#"MATCH
+                 GRAPH social { (?p :Person) WHERE ?p.name == "Ada Lovelace" },
+                 GRAPH hr { (?p :Employee) WHERE ?p.name == "Ada Byron" }
+               RETURN ?p, ?p@social.name AS ?sn, ?p@hr.name AS ?hn"#,
+        )
+        .unwrap();
+    assert_eq!(same_key.len(), 1);
+    assert_eq!(node_str(same_key.get(0, 0).unwrap()), "Ada");
+    assert_eq!(
+        same_key.get(0, 1),
+        Some(&ResolvedValue::String("Ada Lovelace".into()))
+    );
+    assert_eq!(
+        same_key.get(0, 2),
+        Some(&ResolvedValue::String("Ada Byron".into()))
+    );
+
+    // 2. Bug #6 regression: ORDER BY ?tx.amount DESC LIMIT 1 inside CALL { USE finance ... }
+    // (must sort by finance's ?tx.amount, NOT NULL!).
+    let top_tx = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               WHERE ?p == Ada
+               CALL {
+                 USE finance
+                 WITH ?p
+                 MATCH (?p)-[?tx :Paid]->(?m)
+                 ORDER BY ?tx.amount DESC
+                 RETURN ?m AS ?top_m, ?tx.amount AS ?top_amt
+                 LIMIT 1
+               }
+               RETURN ?p, ?top_m, ?top_amt"#,
+        )
+        .unwrap();
+    assert_eq!(top_tx.len(), 1);
+    assert_eq!(node_str(top_tx.get(0, 1).unwrap()), "BankX");
+    assert_eq!(top_tx.get(0, 2), Some(&ResolvedValue::Int(999)));
+
+    // 3. Bug #7 regression: COSINE_SIMILARITY on a tensor property inside multi-graph CALL.
+    let sim = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               WHERE ?p == Ada
+               CALL {
+                 USE finance
+                 WITH ?p
+                 MATCH (?p :Customer)
+                 RETURN COSINE_SIMILARITY(?p.vec, TENSOR([1.0, 0.0], FLOAT32)) AS ?score
+               }
+               RETURN ?p, ?score"#,
+        )
+        .unwrap();
+    assert_eq!(sim.len(), 1);
+    assert!(matches!(sim.get(0, 1), Some(ResolvedValue::Double(s)) if (*s - 1.0).abs() < 1e-5));
+
+    // 4. Bug #9 regression: CorrelatedApply joining already-bound Int(250) with Double(250.0).
+    let cross_num = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               WHERE ?p == Ada
+               LET ?target = 250.0
+               CALL {
+                 USE finance
+                 WITH ?p
+                 MATCH (?p)-[?tx :Paid]->(?m)
+                 RETURN ?tx.amount AS ?target, ?m AS ?payee
+               }
+               RETURN ?p, ?payee, ?target"#,
+        )
+        .unwrap();
+    assert_eq!(cross_num.len(), 1);
+    assert_eq!(node_str(cross_num.get(0, 1).unwrap()), "Alan");
+}
+
+#[test]
+fn test_multi_graph_describe_outgoing_and_str_collections() {
+    let ws = sample_workspace();
+
+    // 1. Bug #8 regression: DESCRIBE OUTGOING in multi-graph must resolve neighbor NodeName and
+    // ScopedEdge from `finance`, NOT `social`!
+    let desc = ws
+        .query(
+            r#"MATCH GRAPH social { (?p :Person) }, GRAPH finance { (?p :Customer) }
+               WHERE ?p == Grace
+               DESCRIBE OUTGOING ?p@finance"#,
+        )
+        .unwrap();
+    assert_eq!(desc.len(), 1);
+    let ResolvedValue::List(outgoing) = desc.get(0, 1).unwrap() else {
+        panic!("expected outgoing list, got {:?}", desc.get(0, 1));
+    };
+    assert_eq!(outgoing.len(), 1);
+    let ResolvedValue::Dict(entry) = &outgoing[0] else {
+        panic!("expected dict entry, got {:?}", outgoing[0]);
+    };
+    // Grace's outgoing edge in `finance` goes to `BankX` (which doesn't even exist in `social`!)
+    assert_eq!(node_str(entry.get("to").unwrap()), "BankX");
+    assert!(
+        matches!(
+            entry.get("edge"),
+            Some(ResolvedValue::ScopedEdge { graph, .. }) if graph.as_ref() == "finance"
+        ),
+        "expected finance ScopedEdge, got {:?}",
+        entry.get("edge")
+    );
+
+    // 2. Bug #10 regression: STR([?tx]) and STR({e: ?tx, p: ?pay_path}, true) must format
+    // canonical `@finance` and resolve path nodes in `finance` rather than `@slot1` / `social`.
+    let str_col = ws
+        .query(
+            r#"MATCH
+                 GRAPH social { (?p :Person) WHERE ?p == Grace },
+                 GRAPH finance { (?p)-[?tx :Paid]->(BankX), (?p)=[ANY SHORTEST ?pp :Paid+]=>(BankX) }
+               RETURN STR([?tx]) AS ?list_s, STR({e: ?tx, p: ?pp}, true) AS ?dict_s"#,
+        )
+        .unwrap();
+    assert_eq!(str_col.len(), 1);
+    let ResolvedValue::String(list_s) = str_col.get(0, 0).unwrap() else {
+        panic!("expected string, got {:?}", str_col.get(0, 0));
+    };
+    assert!(
+        list_s.contains("@finance") && !list_s.contains("@slot"),
+        "unexpected STR([?tx]): {list_s}"
+    );
+    let ResolvedValue::String(dict_s) = str_col.get(0, 1).unwrap() else {
+        panic!("expected string, got {:?}", str_col.get(0, 1));
+    };
+    assert!(
+        dict_s.contains("@finance") && dict_s.contains("(Grace)") && dict_s.contains("(BankX)"),
+        "unexpected STR(dict, true): {dict_s}"
+    );
+}
+
+#[test]
+fn test_zero_ids_and_graph_id_zero_in_optional_and_bgp() {
+    // Deliberately construct two separate `.db` files (BOTH have `catalog.graph_id == 0`) with
+    // DIFFERENT entities occupying local `NodeId(0)` and `EdgeId(0)`:
+    //   `social`:  NodeId(0) = ZeroSocial, NodeId(1) = Peer1, NodeId(2) = Peer2, NodeId(3) = Shared
+    //              EdgeId(0) = (ZeroSocial)-[:Knows {tag: "soc_e0"}]->(Peer1)
+    //   `finance`: NodeId(0) = Shared,     NodeId(1) = Vendor
+    //              EdgeId(0) = (Shared)-[:Paid {amount: 777}]->(Vendor)
+    let social = mem_db("zero_social.db");
+    social
+        .execute(
+            r#"INSERT
+            (ZeroSocial :Person {name: "ZeroSocial"}),
+            (Peer1      :Person {name: "Peer1"}),
+            (Peer2      :Person {name: "Peer2"}),
+            (Shared     :Person {name: "Shared"}),
+            (ZeroSocial)-[:Knows {tag: "soc_e0"}]->(Peer1),
+            (Shared)-[:Knows {tag: "s1"}]->(Peer1),
+            (Shared)-[:Knows {tag: "s2"}]->(Peer2),
+            (Shared)-[:Likes]->(Peer1),
+            (Shared)-[:Likes]->(Peer2)"#,
+        )
+        .unwrap();
+    let finance = mem_db("zero_finance.db");
+    finance
+        .execute(
+            r#"INSERT
+            (Shared :Customer {name: "SharedFin"}),
+            (Vendor :Merchant {name: "Vendor"}),
+            (Shared)-[:Paid {amount: 777}]->(Vendor)"#,
+        )
+        .unwrap();
+
+    // Sanity check: both databases have `graph_id == 0`, and `Shared` is NodeId(3) in social
+    // vs NodeId(0) in finance, while ZeroSocial is NodeId(0) in social (absent from finance).
+    assert_eq!(social.catalog().graph_id, 0);
+    assert_eq!(finance.catalog().graph_id, 0);
+    assert_eq!(
+        social.catalog().get_node("ZeroSocial").unwrap().unwrap().id,
+        0
+    );
+    assert_eq!(social.catalog().get_node("Shared").unwrap().unwrap().id, 3);
+    assert_eq!(finance.catalog().get_node("Shared").unwrap().unwrap().id, 0);
+
+    let ws = GraphWorkspace::new();
+    ws.attach("social", social).unwrap();
+    ws.attach("finance", finance).unwrap();
+    ws.set_default("social").unwrap();
+
+    // 1. Multi-edge BGP in `social` joined with `OPTIONAL` in `finance`:
+    // On row 1 (`Shared`, NodeId(3) in social -> NodeId(0) in finance), `finance` MUST NOT
+    // overwrite `social`'s live `BindingId` slot for `?a` with `0` (which is `ZeroSocial` in social!).
+    let res = ws
+        .query(
+            r#"MATCH GRAPH social { (?a :Person)-[:Knows]->(?b), (?a)-[:Likes]->(?c) }
+               OPTIONAL { GRAPH finance { (?a)-[?tx :Paid]->(?v) } }
+               ORDER BY ?a ASC, ?b ASC, ?c ASC
+               RETURN ?a, ?b, ?c, ?tx, ?tx@finance.amount AS ?amt"#,
+        )
+        .unwrap();
+    // Only `Shared` has both :Knows and :Likes (2 x 2 = 4 combinations), every row joined to _e0@finance (777).
+    assert_eq!(res.len(), 4);
+    for i in 0..4 {
+        assert_eq!(node_str(res.get(i, 0).unwrap()), "Shared");
+        assert_eq!(
+            res.get(i, 3),
+            Some(&ResolvedValue::ScopedEdge {
+                id: 0,
+                graph: Arc::from("finance"),
+            })
+        );
+        assert_eq!(res.get(i, 4), Some(&ResolvedValue::Int(777)));
+    }
+
+    // 2. Chained OPTIONAL where 1st OPTIONAL returns NULL (fill_zeros writes [0; 6] into binding_id)
+    // and 2nd OPTIONAL probes a graph where NodeId(0) and EdgeId(0) exist and have outgoing edges!
+    // NULL MUST NOT accidentally probe NodeId(0) (`Shared` in finance or `ZeroSocial` in social)!
+    let null_vs_zero = ws
+        .query(
+            r#"USE social
+               MATCH (?p :Person)
+               OPTIONAL { (?p)-[?e0 :Knows]->(?friend) }
+               OPTIONAL { GRAPH finance { (?p)-[?tx :Paid]->(?v) } }
+               OPTIONAL { GRAPH finance { (?friend)-[?ftx :Paid]->(?fv) } }
+               ORDER BY ?p ASC, ?friend ASC
+               RETURN ?p, ?e0, ?friend, ?tx, ?ftx"#,
+        )
+        .unwrap();
+    // Expected rows:
+    //   Peer1:      e0=null, friend=null, tx=null, ftx=null  (MUST NOT match NodeId(0)!)
+    //   Peer2:      e0=null, friend=null, tx=null, ftx=null  (MUST NOT match NodeId(0)!)
+    //   Shared:     2 rows (Peer1, Peer2), tx=_e0@finance, ftx=null
+    //   ZeroSocial: e0=_e0@social (NOT treated as null!), friend=Peer1, tx=null (ZeroSocial absent from finance!), ftx=null
+    assert_eq!(null_vs_zero.len(), 5);
+    assert_eq!(node_str(null_vs_zero.get(0, 0).unwrap()), "Peer1");
+    assert_eq!(null_vs_zero.get(0, 1), Some(&ResolvedValue::Null));
+    assert_eq!(null_vs_zero.get(0, 3), Some(&ResolvedValue::Null));
+    assert_eq!(null_vs_zero.get(0, 4), Some(&ResolvedValue::Null));
+
+    assert_eq!(node_str(null_vs_zero.get(1, 0).unwrap()), "Peer2");
+    assert_eq!(null_vs_zero.get(1, 1), Some(&ResolvedValue::Null));
+    assert_eq!(null_vs_zero.get(1, 3), Some(&ResolvedValue::Null));
+    assert_eq!(null_vs_zero.get(1, 4), Some(&ResolvedValue::Null));
+
+    // ZeroSocial (NodeId 0) has EdgeId 0 in `social` and NO match in `finance` (even though finance has NodeId 0 = Shared!)
+    assert_eq!(node_str(null_vs_zero.get(4, 0).unwrap()), "ZeroSocial");
+    assert_eq!(
+        null_vs_zero.get(4, 1),
+        Some(&ResolvedValue::ScopedEdge {
+            id: 0,
+            graph: Arc::from("social"),
+        })
+    );
+    assert_eq!(node_str(null_vs_zero.get(4, 2).unwrap()), "Peer1");
+    assert_eq!(null_vs_zero.get(4, 3), Some(&ResolvedValue::Null));
+    assert_eq!(null_vs_zero.get(4, 4), Some(&ResolvedValue::Null));
+
+    // 3. Direct `_e0` comparison across graphs: `_e0@social == _e0@finance` MUST be false even
+    // though both have edge_id=0 and graph_id=0!
+    let edge_zero_cmp = ws
+        .query(
+            r#"MATCH
+                 GRAPH social { (?a)-[?es :Knows]->(?b) WHERE ?es == _e0 },
+                 GRAPH finance { (?c)-[?ef :Paid]->(?d) WHERE ?ef == _e0 }
+               RETURN ?es, ?ef, (?es == ?ef) AS ?same, (?es == _e0@social) AS ?is_soc, (?ef == _e0@finance) AS ?is_fin"#,
+        )
+        .unwrap();
+    assert_eq!(edge_zero_cmp.len(), 1);
+    assert_eq!(
+        edge_zero_cmp.get(0, 0),
+        Some(&ResolvedValue::ScopedEdge {
+            id: 0,
+            graph: Arc::from("social"),
+        })
+    );
+    assert_eq!(
+        edge_zero_cmp.get(0, 1),
+        Some(&ResolvedValue::ScopedEdge {
+            id: 0,
+            graph: Arc::from("finance"),
+        })
+    );
+    assert_eq!(edge_zero_cmp.get(0, 2), Some(&ResolvedValue::Bool(false)));
+    assert_eq!(edge_zero_cmp.get(0, 3), Some(&ResolvedValue::Bool(true)));
+    assert_eq!(edge_zero_cmp.get(0, 4), Some(&ResolvedValue::Bool(true)));
+}

@@ -1,0 +1,11 @@
+USE social
+MATCH (?p :Person)
+WHERE ?p == Ada
+LET ?target = 250.0
+CALL {
+  USE finance
+  WITH ?p
+  MATCH (?p)-[?tx :Paid]->(?m)
+  RETURN ?tx.amount AS ?target, ?m AS ?payee
+}
+RETURN ?p, ?payee, ?target

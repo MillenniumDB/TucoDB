@@ -1,0 +1,3 @@
+MATCH GRAPH social { (?p :Person) }, GRAPH finance { (?p) }
+ORDER BY ?p ASC
+RETURN ?p, ?p@social.name AS ?name

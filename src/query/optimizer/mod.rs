@@ -504,17 +504,29 @@ impl Optimizer {
             LogicalExpr::TensorDistance { metric, lhs, rhs } => {
                 // Zero-materialization fast path: if one or both sides are tensor property accesses,
                 // evaluate directly against the tensor stores without allocating 12KB+ Vecs.
-                let lhs_tensor_prop = match lhs.as_ref() {
-                    LogicalExpr::Property { var, key } if self.catalog.is_tensor_key(key) => {
-                        Some((var.clone(), key.clone()))
+                // Disabled in the outer multi-graph layer where entities are portable `NodeName` /
+                // `ScopedEdge` and must resolve via `ScopedPropertyExpr`.
+                let allow_local_prop_fast_path =
+                    !(self.is_multi_graph() && !self.inside_graph_scope);
+                let lhs_tensor_prop = if allow_local_prop_fast_path {
+                    match lhs.as_ref() {
+                        LogicalExpr::Property { var, key } if self.catalog.is_tensor_key(key) => {
+                            Some((var.clone(), key.clone()))
+                        }
+                        _ => None,
                     }
-                    _ => None,
+                } else {
+                    None
                 };
-                let rhs_tensor_prop = match rhs.as_ref() {
-                    LogicalExpr::Property { var, key } if self.catalog.is_tensor_key(key) => {
-                        Some((var.clone(), key.clone()))
+                let rhs_tensor_prop = if allow_local_prop_fast_path {
+                    match rhs.as_ref() {
+                        LogicalExpr::Property { var, key } if self.catalog.is_tensor_key(key) => {
+                            Some((var.clone(), key.clone()))
+                        }
+                        _ => None,
                     }
-                    _ => None,
+                } else {
+                    None
                 };
 
                 match (lhs_tensor_prop, rhs_tensor_prop) {
@@ -1198,7 +1210,7 @@ impl Optimizer {
             }
         }
         for dv in &bgp.disjoint_vars {
-            if !join_vars.contains(dv) && !self.safe_assigned_vars.contains(dv) {
+            if !join_vars.contains(dv) {
                 base_plans.push(Box::new(DisjointNodePlan::new(
                     self.catalog.clone(),
                     dv.clone(),
@@ -1232,16 +1244,22 @@ impl Optimizer {
         let prev_slot = self.active_slot.replace(slot);
         let prev_inside = std::mem::replace(&mut self.inside_graph_scope, true);
         let saved_pending_props = std::mem::take(&mut self.pending_properties);
+        let saved_assigned_props = std::mem::take(&mut self.assigned_properties);
         let saved_pending_labels = std::mem::take(&mut self.pending_labels);
+        let saved_assigned_labels = std::mem::take(&mut self.assigned_labels);
         let saved_pending_ent_props = std::mem::take(&mut self.pending_entity_properties);
+        let saved_assigned_ent_props = std::mem::take(&mut self.assigned_entity_properties);
 
         let child_res = self
             .optimize_inner(child)
             .map(|it| self.apply_pending_properties(it));
 
         self.pending_properties = saved_pending_props;
+        self.assigned_properties = saved_assigned_props;
         self.pending_labels = saved_pending_labels;
+        self.assigned_labels = saved_assigned_labels;
         self.pending_entity_properties = saved_pending_ent_props;
+        self.assigned_entity_properties = saved_assigned_ent_props;
         self.inside_graph_scope = prev_inside;
         self.active_slot = prev_slot;
         self.catalog = prev_cat;
@@ -1595,15 +1613,16 @@ impl Optimizer {
                 let mut eval_exprs = Vec::new();
                 let mut proj_vars = Vec::with_capacity(projection.len());
 
+                let use_local_cache = !(self.is_multi_graph() && !self.inside_graph_scope);
                 for (expr, out_var) in projection {
                     proj_vars.push(out_var.clone());
                     let binding_expr = self.lower_expr(expr)?;
                     let is_redundant = match expr {
                         LogicalExpr::Var(v) => v == out_var,
-                        LogicalExpr::Labels(inner) => {
+                        LogicalExpr::Labels(inner) if use_local_cache => {
                             matches!(inner.as_ref(), LogicalExpr::Var(v) if self.get_labels_var(v) == Some(out_var))
                         }
-                        LogicalExpr::Properties(inner) => {
+                        LogicalExpr::Properties(inner) if use_local_cache => {
                             matches!(inner.as_ref(), LogicalExpr::Var(v) if self.get_entity_properties_var(v) == Some(out_var))
                         }
                         _ => false,
@@ -1907,9 +1926,10 @@ impl Optimizer {
                         self.assigned_labels.retain(|lv| lv != outer_out);
                         self.assigned_entity_properties
                             .retain(|epv| epv != outer_out);
-                        if !*optional {
-                            self.safe_assigned_vars.insert(outer_out.clone());
-                        }
+                        // Like `Op::Optional` (rule P5), even `OPTIONAL CALL` exports must be
+                        // registered in `safe_assigned_vars` so downstream patterns join on them
+                        // (rejecting null) instead of rebinding them freely.
+                        self.safe_assigned_vars.insert(outer_out.clone());
                     }
                     export_specs.push((inner_out.clone(), outer_out.clone(), already_bound));
                 }
@@ -2811,10 +2831,11 @@ impl Optimizer {
         let mut eval_exprs = Vec::new();
         let mut key_vars = Vec::with_capacity(exprs.len());
 
+        let use_local_assign = !(self.is_multi_graph() && !self.inside_graph_scope);
         for expr in exprs {
             match expr {
                 LogicalExpr::Var(v) => key_vars.push(v.clone()),
-                LogicalExpr::Property { var, key } => {
+                LogicalExpr::Property { var, key } if use_local_assign => {
                     let pv = self.request_property(var.clone(), key);
                     key_vars.push(pv);
                 }
@@ -2845,22 +2866,27 @@ impl Optimizer {
         let mut eval_exprs = Vec::new();
         let mut criteria = Vec::with_capacity(items.len());
 
+        let use_local_assign = !(self.is_multi_graph() && !self.inside_graph_scope);
         for (item, asc) in items.iter().zip(ascending) {
             match item {
                 LogicalExpr::Var(v) => {
                     criteria.push((v.clone(), *asc));
                 }
-                LogicalExpr::Property { var, key } => {
+                LogicalExpr::Property { var, key } if use_local_assign => {
                     let prop_var = self.request_property(var.clone(), key);
                     criteria.push((prop_var, *asc));
                 }
-                LogicalExpr::Labels(inner) if matches!(inner.as_ref(), LogicalExpr::Var(_)) => {
+                LogicalExpr::Labels(inner)
+                    if use_local_assign && matches!(inner.as_ref(), LogicalExpr::Var(_)) =>
+                {
                     if let LogicalExpr::Var(v) = inner.as_ref() {
                         let labels_var = self.request_labels(v.clone());
                         criteria.push((labels_var, *asc));
                     }
                 }
-                LogicalExpr::Properties(inner) if matches!(inner.as_ref(), LogicalExpr::Var(_)) => {
+                LogicalExpr::Properties(inner)
+                    if use_local_assign && matches!(inner.as_ref(), LogicalExpr::Var(_)) =>
+                {
                     if let LogicalExpr::Var(v) = inner.as_ref() {
                         let props_var = self.request_entity_properties(v.clone());
                         criteria.push((props_var, *asc));

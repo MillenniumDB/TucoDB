@@ -1,0 +1,8 @@
+MATCH
+  GRAPH social {
+    (?p :Person)
+    OPTIONAL { (?p)-[:Knows]->(?f) WHERE ?p.city == "London" }
+  },
+  GRAPH finance { (?p :Customer) }
+ORDER BY ?p ASC, ?f ASC
+RETURN ?p, ?f

@@ -1,0 +1,2 @@
+MATCH GRAPH social { (?a)-[?e]->(?b) }, GRAPH finance { (?a)-[?e]->(?b) }
+RETURN ?e

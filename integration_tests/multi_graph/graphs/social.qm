@@ -1,0 +1,45 @@
+ZeroSocial :Person name:"ZeroSocial" city:"Oslo"
+Peer1 :Person name:"Peer1" city:"Oslo"
+Peer2 :Person name:"Peer2" city:"Oslo"
+Shared :Person name:"Shared User" city:"Paris"
+Ada :Person name:"Ada Lovelace" city:"London"
+Alan :Person name:"Alan Turing" city:"London"
+Grace :Person name:"Grace Hopper" city:"New York"
+Linus :Person name:"Linus Torvalds" city:"Portland"
+S01 :Extra
+S02 :Extra
+S03 :Extra
+S04 :Extra
+S05 :Extra
+S06 :Extra
+S07 :Extra
+S08 :Extra
+S09 :Extra
+S10 :Extra
+S11 :Extra
+S12 :Extra
+S13 :Extra
+S14 :Extra
+ZeroSocial->Peer1 :Knows tag:"soc_e0"
+Shared->Peer1 :Knows tag:"s1"
+Shared->Peer2 :Knows tag:"s2"
+Shared->Peer1 :Likes
+Shared->Peer2 :Likes
+Ada->Alan :Knows since:1940
+Ada->Linus :Knows since:1995
+Alan->Grace :Knows since:1944
+Grace->Linus :Knows since:1991
+S01->S02 :ExtraLink
+S02->S03 :ExtraLink
+S03->S04 :ExtraLink
+S04->S05 :ExtraLink
+S05->S06 :ExtraLink
+S06->S07 :ExtraLink
+S07->S08 :ExtraLink
+S08->S09 :ExtraLink
+S09->S10 :ExtraLink
+S10->S11 :ExtraLink
+S11->S12 :ExtraLink
+S12->S13 :ExtraLink
+S13->S14 :ExtraLink
+S14->S01 :ExtraLink

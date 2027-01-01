@@ -1,0 +1,4 @@
+USE finance
+MATCH (?p :Customer)
+WHERE ?p == Ada
+SET ?p.vec = TENSOR([1.0, 0.0], FLOAT32)

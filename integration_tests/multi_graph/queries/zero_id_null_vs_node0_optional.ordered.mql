@@ -1,0 +1,7 @@
+USE social
+MATCH (?p :Person)
+OPTIONAL { (?p)-[?e0 :Knows]->(?friend) }
+OPTIONAL { GRAPH finance { (?p)-[?tx :Paid]->(?v) } }
+OPTIONAL { GRAPH finance { (?friend)-[?ftx :Paid]->(?fv) } }
+ORDER BY ?p ASC, ?friend ASC, ?tx ASC
+RETURN ?p, ?e0, ?friend, ?tx, ?ftx

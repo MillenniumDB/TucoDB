@@ -1,0 +1,4 @@
+MATCH
+  GRAPH social { (?p :Person) WHERE ?p == Grace },
+  GRAPH finance { (?p)-[?tx :Paid]->(BankX), (?p)=[ANY SHORTEST ?pp :Paid+]=>(BankX) }
+RETURN STR([?tx]) AS ?list_s, STR({e: ?tx, p: ?pp}, true) AS ?dict_s

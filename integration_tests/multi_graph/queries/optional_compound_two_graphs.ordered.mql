@@ -1,0 +1,7 @@
+MATCH GRAPH social { (?p :Person) }
+OPTIONAL {
+  GRAPH hr { (?p :Employee) },
+  GRAPH finance { (?p)-[?tx :Paid]->(?m) }
+}
+ORDER BY ?p ASC, ?m ASC
+RETURN ?p, ?m, ?tx@finance.amount AS ?amt

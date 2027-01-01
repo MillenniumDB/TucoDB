@@ -1,0 +1,8 @@
+USE social
+MATCH (?p :Person)-[:Knows]->(?f)
+WHERE ?p == Grace
+MATCH GRAPH finance {
+  (?p)-[?tx1 :Paid]->(?m1)
+  OPTIONAL { (?f)-[?tx2 :Paid]->(?m2) }
+}
+RETURN ?p, ?f, ?m1, ?m2

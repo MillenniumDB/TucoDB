@@ -34,19 +34,30 @@ enum ResolvedSlotEntity {
 }
 
 fn resolve_entity_in_slot(
+    ctx: &ExecutionContext,
     val: &Value,
     slot: GraphSlot,
-    catalog: &GraphCatalog,
+    catalog: &Arc<GraphCatalog>,
 ) -> Result<Option<ResolvedSlotEntity>> {
     match val {
         Value::NodeName(name) => Ok(catalog
             .get_node_by_name(name)?
             .map(ResolvedSlotEntity::Node)),
-        Value::Node(nid) if nid.graph_id == catalog.graph_id => {
+        Value::Node(nid) if Arc::ptr_eq(&ctx.catalog, catalog) => {
             Ok(Some(ResolvedSlotEntity::Node(*nid)))
         }
+        Value::Node(nid) => {
+            // Every standalone `.db` uses `graph_id == 0`, so never trust `nid.graph_id` across
+            // different `GraphCatalog` instances—always translate through `NodeName`.
+            let Some(name) = ctx.catalog.get_node_name_typed(*nid)? else {
+                return Ok(None);
+            };
+            Ok(catalog
+                .get_node_by_name(&name)?
+                .map(ResolvedSlotEntity::Node))
+        }
         Value::ScopedEdge(eslot, eid) if *eslot == slot => Ok(Some(ResolvedSlotEntity::Edge(*eid))),
-        Value::Edge(eid) if eid.graph_id == catalog.graph_id => {
+        Value::Edge(eid) if Arc::ptr_eq(&ctx.catalog, catalog) => {
             Ok(Some(ResolvedSlotEntity::Edge(*eid)))
         }
         _ => Ok(None),
@@ -99,7 +110,7 @@ impl BindingExpr for ScopedPropertyExpr {
         }
 
         let target_val = self.target.eval(ctx)?;
-        let Some(entity) = resolve_entity_in_slot(&target_val, self.slot, catalog)? else {
+        let Some(entity) = resolve_entity_in_slot(ctx, &target_val, self.slot, catalog)? else {
             return Ok(Cow::Owned(Value::Null));
         };
 
@@ -166,7 +177,7 @@ impl BindingExpr for ScopedLabelsExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         let catalog = get_slot_catalog(ctx, self.slot, &self.graph_name)?;
         let target_val = self.target.eval(ctx)?;
-        let Some(entity) = resolve_entity_in_slot(&target_val, self.slot, catalog)? else {
+        let Some(entity) = resolve_entity_in_slot(ctx, &target_val, self.slot, catalog)? else {
             return Ok(Cow::Owned(Value::Null));
         };
 
@@ -220,7 +231,7 @@ impl BindingExpr for ScopedPropertiesExpr {
     fn eval<'a>(&'a self, ctx: &'a ExecutionContext) -> Result<Cow<'a, Value>> {
         let catalog = get_slot_catalog(ctx, self.slot, &self.graph_name)?;
         let target_val = self.target.eval(ctx)?;
-        let Some(entity) = resolve_entity_in_slot(&target_val, self.slot, catalog)? else {
+        let Some(entity) = resolve_entity_in_slot(ctx, &target_val, self.slot, catalog)? else {
             return Ok(Cow::Owned(Value::Null));
         };
 

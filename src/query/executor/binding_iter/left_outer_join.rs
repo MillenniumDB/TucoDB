@@ -2,6 +2,7 @@ use crate::catalog::Value;
 use crate::error::Result;
 use crate::query::context::ExecutionContext;
 use crate::query::executor::binding::Binding;
+use crate::query::executor::binding_id::BindingId;
 use crate::query::executor::binding_iter::BindingIter;
 use crate::query::explain::PlanNode;
 use crate::query::var::Var;
@@ -17,7 +18,9 @@ pub struct IndexLeftOuterJoin {
     left: Box<dyn BindingIter>,
     right: Box<dyn BindingIter>,
     right_only_vars: Vec<Var>,
-    saved_left: Option<Binding>,
+    /// Pre-allocated scratch buffers reused across outer rows (zero heap allocations per row).
+    saved_left: Binding,
+    saved_left_id: BindingId,
     has_left: bool,
     right_matched: bool,
 }
@@ -32,17 +35,46 @@ impl IndexLeftOuterJoin {
             left,
             right,
             right_only_vars,
-            saved_left: None,
+            saved_left: Binding::new(0),
+            saved_left_id: BindingId::new(0),
             has_left: false,
             right_matched: false,
         }
+    }
+
+    #[inline]
+    fn save_left(&mut self, ctx: &ExecutionContext) {
+        if self.saved_left.len() != ctx.binding.len() {
+            self.saved_left = ctx.binding.clone();
+        } else {
+            self.saved_left
+                .as_mut_slice()
+                .clone_from_slice(ctx.binding.as_slice());
+        }
+        if self.saved_left_id.len() != ctx.binding_id.len() {
+            self.saved_left_id = ctx.binding_id.clone();
+        } else {
+            self.saved_left_id
+                .as_mut_slice()
+                .copy_from_slice(ctx.binding_id.as_slice());
+        }
+    }
+
+    #[inline]
+    fn restore_left_binding(&mut self, ctx: &mut ExecutionContext) {
+        std::mem::swap(&mut ctx.binding, &mut self.saved_left);
+    }
+
+    #[inline]
+    fn restore_left_id(&mut self, ctx: &mut ExecutionContext) {
+        std::mem::swap(&mut ctx.binding_id, &mut self.saved_left_id);
     }
 }
 
 impl BindingIter for IndexLeftOuterJoin {
     fn begin(&mut self, ctx: &mut ExecutionContext) -> Result<()> {
         self.left.begin(ctx)?;
-        self.saved_left = None;
+        self.saved_left.clear();
         self.has_left = false;
         self.right_matched = false;
         Ok(())
@@ -59,10 +91,9 @@ impl BindingIter for IndexLeftOuterJoin {
                 }
 
                 if !self.right_matched {
-                    if let Some(saved) = self.saved_left.take() {
-                        ctx.binding = saved;
-                    }
+                    self.restore_left_binding(ctx);
                     self.right.assign_nulls(ctx);
+                    self.restore_left_id(ctx);
                     for v in &self.right_only_vars {
                         ctx.binding.set(v, Value::Null);
                     }
@@ -70,9 +101,8 @@ impl BindingIter for IndexLeftOuterJoin {
                     return Ok(true);
                 }
 
-                if let Some(saved) = self.saved_left.take() {
-                    ctx.binding = saved;
-                }
+                self.restore_left_binding(ctx);
+                self.restore_left_id(ctx);
                 self.has_left = false;
             }
 
@@ -80,7 +110,7 @@ impl BindingIter for IndexLeftOuterJoin {
                 return Ok(false);
             }
 
-            self.saved_left = Some(ctx.binding.clone());
+            self.save_left(ctx);
             self.has_left = true;
             self.right_matched = false;
             self.right.begin(ctx)?;

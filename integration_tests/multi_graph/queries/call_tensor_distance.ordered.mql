@@ -1,0 +1,10 @@
+USE social
+MATCH (?p :Person)
+WHERE ?p == Ada
+CALL {
+  USE finance
+  WITH ?p
+  MATCH (?p :Customer)
+  RETURN COSINE_SIMILARITY(?p.vec, TENSOR([1.0, 0.0], FLOAT32)) AS ?score
+}
+RETURN ?p, ?score

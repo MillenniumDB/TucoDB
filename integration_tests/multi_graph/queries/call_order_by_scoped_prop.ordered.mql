@@ -1,0 +1,12 @@
+USE social
+MATCH (?p :Person)
+WHERE ?p == Ada
+CALL {
+  USE finance
+  WITH ?p
+  MATCH (?p)-[?tx :Paid]->(?m)
+  ORDER BY ?tx.amount DESC
+  RETURN ?m AS ?top_m, ?tx.amount AS ?top_amt
+  LIMIT 1
+}
+RETURN ?p, ?top_m, ?top_amt

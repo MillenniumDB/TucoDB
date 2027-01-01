@@ -1,0 +1,8 @@
+USE social
+MATCH (?p :Person)-[:Knows]->(?f)
+WHERE ?p == Grace
+MATCH GRAPH finance {
+  (?p)-[:Paid]->(?m1)
+  WHERE NOT EXISTS { (?f)-[:Paid]->(?any) } AND ?f IS NOT NULL
+}
+RETURN ?p, ?f, ?m1

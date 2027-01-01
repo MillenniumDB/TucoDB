@@ -1,0 +1,4 @@
+MATCH
+  GRAPH social { (?a)-[?es :Knows]->(?b) WHERE ?es == _e0 },
+  GRAPH finance { (?c)-[?ef :Paid]->(?d) WHERE ?ef == _e0 }
+RETURN ?es, ?ef, (?es == ?ef) AS ?same, (?es == _e0@social) AS ?is_soc, (?ef == _e0@finance) AS ?is_fin

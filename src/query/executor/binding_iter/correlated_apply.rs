@@ -124,7 +124,10 @@ impl BindingIter for CorrelatedApplyIter {
                 let mut join_ok = true;
                 for (inner_var, outer_var, already_bound) in &self.exported_vars {
                     if *already_bound
-                        && ctx.binding.get(outer_var) != self.inner_binding.get(inner_var)
+                        && !ctx
+                            .binding
+                            .get(outer_var)
+                            .query_eq(self.inner_binding.get(inner_var))
                     {
                         join_ok = false;
                         break;

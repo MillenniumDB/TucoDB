@@ -271,9 +271,10 @@ impl LeapfrogOptimizer {
                 *var_counts.entry(v.clone()).or_insert(0) += 1;
             }
         }
-        // If any disjoint var isn't covered by relations, fall back to GreedyOptimizer
+        // If any disjoint var isn't covered by relations, fall back to mixed/GreedyOptimizer so
+        // `DisjointNodePlan` verifies node existence (required for nullable OPTIONAL and cross-graph inputs).
         for dv in &bgp.disjoint_vars {
-            if !var_counts.contains_key(dv) && !safe_assigned_vars.contains(dv) {
+            if !var_counts.contains_key(dv) {
                 return Ok(None);
             }
         }

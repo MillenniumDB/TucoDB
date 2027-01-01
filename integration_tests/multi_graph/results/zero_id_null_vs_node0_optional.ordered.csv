@@ -1,0 +1,13 @@
+?p,?e0,?friend,?tx,?ftx
+Ada,_e5@social,Alan,_e1@finance,_e3@finance
+Ada,_e5@social,Alan,_e2@finance,_e3@finance
+Ada,_e6@social,Linus,_e1@finance,null
+Ada,_e6@social,Linus,_e2@finance,null
+Alan,_e7@social,Grace,_e3@finance,_e4@finance
+Grace,_e8@social,Linus,_e4@finance,null
+Linus,null,null,null,null
+Peer1,null,null,null,null
+Peer2,null,null,null,null
+Shared,_e1@social,Peer1,_e0@finance,null
+Shared,_e2@social,Peer2,_e0@finance,null
+ZeroSocial,_e0@social,Peer1,null,null

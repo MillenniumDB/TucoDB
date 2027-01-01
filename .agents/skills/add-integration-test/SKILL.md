@@ -17,7 +17,11 @@ Each top-level folder under `integration_tests/` is a self-contained dataset:
 
 ```text
 integration_tests/<dataset>/
-├── db.qm                           # Required: Quad Model graph input
+├── db.qm                           # Single-graph: Quad Model graph input
+├── graphs/                         # OR multi-graph: one or more <name>.qm files (queried via --dir)
+│   ├── social.qm
+│   └── finance.qm
+├── default.txt                     # Optional (multi-graph): default graph name for --default
 ├── pre/                            # Optional: setup queries run in alphabetical order after `tucodb import`
 │   ├── 01_create_index.mql
 │   └── 02_insert_extra.mql

@@ -1,0 +1,43 @@
+Shared :Customer name:"SharedFin" tier:"silver" balance:300
+Vendor :Merchant name:"Vendor"
+Ada :Customer name:"A. Lovelace" tier:"gold" balance:5000
+Alan :Customer tier:"silver" balance:1200
+Grace :Customer name:"G. M. Hopper" tier:"gold" balance:8000
+BankX :Merchant name:"Bank X"
+F01 :Extra
+F02 :Extra
+F03 :Extra
+F04 :Extra
+F05 :Extra
+F06 :Extra
+F07 :Extra
+F08 :Extra
+F09 :Extra
+F10 :Extra
+F11 :Extra
+F12 :Extra
+F13 :Extra
+F14 :Extra
+F15 :Extra
+F16 :Extra
+Shared->Vendor :Paid amount:777
+Ada->Alan :Paid amount:250
+Ada->BankX :Paid amount:999
+Alan->Grace :Paid amount:900
+Grace->BankX :Paid amount:400
+F01->F02 :ExtraLink
+F02->F03 :ExtraLink
+F03->F04 :ExtraLink
+F04->F05 :ExtraLink
+F05->F06 :ExtraLink
+F06->F07 :ExtraLink
+F07->F08 :ExtraLink
+F08->F09 :ExtraLink
+F09->F10 :ExtraLink
+F10->F11 :ExtraLink
+F11->F12 :ExtraLink
+F12->F13 :ExtraLink
+F13->F14 :ExtraLink
+F14->F15 :ExtraLink
+F15->F16 :ExtraLink
+F16->F01 :ExtraLink

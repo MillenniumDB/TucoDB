@@ -1,0 +1,15 @@
+USE social
+MATCH (?p :Person)
+OPTIONAL CALL {
+  USE finance
+  WITH ?p
+  MATCH (?p)-[?tx :Paid]->(?m)
+  ORDER BY ?tx.amount DESC
+  RETURN ?m
+  LIMIT 1
+}
+OPTIONAL {
+  GRAPH hr { (?m :Employee) }
+}
+ORDER BY ?p ASC
+RETURN ?p, ?m, ?m@hr.dept AS ?dept
